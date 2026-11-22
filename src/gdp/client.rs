@@ -1,8 +1,8 @@
 //! GDP 接收：[`Client`] 拥有一条只读的 TCP 连接，读任务逐条解码消息，`receive` 在调用方的任务上按 `is_last_msg`
 //! 组装数据集。
 //!
-//! 读任务与消费者之间是容量很小的有界通道：不调用 `receive` 时读任务等待，TCP 接收窗口随之收紧，服务端放慢发送并丢弃数据
-//! 并计入它的丢弃计数，本地内存不随积压增长。
+//! 读任务与消费者之间是容量很小的有界通道：不调用 `receive` 时读任务等待，TCP 接收窗口随之收紧，服务端放慢
+//! 发送、丢弃数据并计入它的丢弃计数，本地内存不随积压增长。
 
 use std::convert::Infallible;
 use std::mem;
@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
 
 use super::{HEADER_LEN, Message, decode_message};
-use crate::error::{DisconnectReason, Error, Result};
+use crate::error::{DisconnectReason, Result};
 use crate::frame::FrameReader;
 use crate::net::{self, Link, MAX_FRAME};
 
@@ -57,8 +57,7 @@ pub struct Client {
 impl Client {
     /// 连接 GDP 服务端（超时 5 s），在当前 tokio 运行时上启动读任务。
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
-        let stream = net::connect(addr, CONNECT_TIMEOUT).await?;
-        let link = Link::new(&stream).map_err(|source| Error::Connect { addr, source })?;
+        let (stream, link) = Link::connect(addr, CONNECT_TIMEOUT).await?;
         let link = Arc::new(link);
         let (tx, messages) = mpsc::channel(QUEUE);
         let task = tokio::spawn({
@@ -117,7 +116,8 @@ impl Drop for Client {
 
 /// 读任务：逐条读取、解码并放进通道，直到出错、EOF 或句柄被丢弃（发送失败，返回 `Closed`）。
 ///
-/// 消息头（`size`、`type`）或 CAS 坏掉的消息丢弃（无法知道它是否结束数据集），连接照常读下去：GDP 消息自带长度，坏消息不影响后面的帧。
+/// 消息头（`size`、`type`）或 CAS 坏掉的消息丢弃（无法知道它是否结束数据集），连接照常读下去：GDP 消息自带
+/// 长度，坏消息不影响后面的帧。
 async fn read_messages(
     mut stream: TcpStream,
     messages: &mpsc::Sender<Message>,

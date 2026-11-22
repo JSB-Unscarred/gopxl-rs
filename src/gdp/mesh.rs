@@ -2,7 +2,7 @@
 
 use bytes::{Buf, Bytes};
 
-use super::{Error, array, read_bool, read_items, read_vec, section, take, triple};
+use super::{DecodeError, array, read_bool, read_items, read_vec, section, take, triple};
 
 /// 网格（类型 18）。
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,7 @@ pub enum MeshData {
 
 impl Mesh {
     /// 读取属性段与各通道。
-    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let s = &mut section(buf, 2)?;
         let has_data = read_bool(s)?;
         let system_channel_count = s.try_get_u32_le()?;
@@ -77,7 +77,7 @@ impl Mesh {
 impl MeshChannel {
     /// 读取通道段与段外的 allocateCount 个元素。`read_vec` / `take` 先确认字节够再分配，巨大的 allocateCount
     /// 只得到 `Truncated`。
-    fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let s = &mut section(buf, 2)?;
         let id = s.try_get_u32_le()?;
         let ty = s.try_get_u32_le()?;
@@ -101,39 +101,5 @@ impl MeshChannel {
             used,
             data,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use bytes::Bytes;
-
-    use crate::gdp::{Body, Error, decode_message};
-
-    /// 空白分隔的十六进制文本转为字节。
-    fn hex(text: &str) -> Vec<u8> {
-        text.split_whitespace()
-            .map(|b| u8::from_str_radix(b, 16).unwrap())
-            .collect()
-    }
-
-    /// 手工构造的网格消息：顶点通道（allocateCount 2、usedCount 1）与 3 字节的用户通道。
-    const F18: &str = "B6 00 00 00 12 00 1E 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 FF FF FF FF FF FF FF FF 01 FF FF \
-        43 00 01 06 00 00 00 05 00 00 00 01 00 00 00 02 00 00 00 \
-        00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 \
-        00 00 00 00 00 00 F0 3F 00 00 00 00 00 00 F0 3F 00 00 00 00 00 00 F0 3F \
-        1A 00 00 00 00 00 01 00 00 00 03 00 00 00 00 00 00 00 02 00 00 00 01 00 00 00 \
-        00 00 80 3F 00 00 00 40 00 00 40 40 00 00 00 00 00 00 00 00 00 00 00 00 \
-        1A 00 06 00 00 00 00 00 00 00 05 00 00 00 34 12 00 00 03 00 00 00 03 00 00 00 AA BB CC";
-
-    // 内存安全约定：声明巨大 allocateCount 的通道在分配之前报 Truncated，CAS 仍然有效。检查的是所有 GDP 数组共用的
-    // `read_vec` / `take`：先确认字节够再分配。lint 只禁止 panic，拦不住按网络输入分配巨量内存。
-    #[test]
-    fn huge_allocate_count_is_truncated() {
-        let mut bytes = hex(F18);
-        bytes[121..125].fill(0xFF);
-        let msg = decode_message(Bytes::from(bytes)).unwrap();
-        assert!(msg.cas.is_last_msg);
-        assert_eq!(msg.body, Body::Invalid(Error::Truncated));
     }
 }

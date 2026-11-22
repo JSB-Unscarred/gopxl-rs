@@ -60,7 +60,7 @@ pub const HEADER_LEN: u32 = 6;
 /// [`decode_message`] 与 [`decode_all`] 的错误，也是 [`Body::Invalid`] 的原因。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum Error {
+pub enum DecodeError {
     /// 数据短于字段声明的长度。
     #[error("GDP data is shorter than its fields declare")]
     Truncated,
@@ -70,7 +70,7 @@ pub enum Error {
 }
 
 /// 越界读取都意味着数据短于字段声明的长度。
-impl From<TryGetError> for Error {
+impl From<TryGetError> for DecodeError {
     fn from(_: TryGetError) -> Self {
         Self::Truncated
     }
@@ -140,7 +140,7 @@ pub enum Body {
     /// 类型 19：工具的测量值。
     Measurement(Measurement),
     /// 类型 20：工具输出的字符串。
-    String(GdpString),
+    String(Text),
     /// 类型 70：工具的叠加图形。
     Rendering(Rendering),
     /// 类型 71。
@@ -154,7 +154,7 @@ pub enum Body {
     /// 未知类型（含 1.5 从不发送的 Health 100）：CAS 之后的原始字节，帧的零拷贝切片。
     Unknown(Bytes),
     /// 已知类型，但 CAS 之后的部分解析失败；CAS 仍然有效。
-    Invalid(Error),
+    Invalid(DecodeError),
 }
 
 /// 时间戳（类型 11）。
@@ -189,7 +189,7 @@ pub struct Measurement {
 
 /// 字符串（类型 20），字段直接跟在 CAS 之后。
 #[derive(Clone, Debug, PartialEq)]
-pub struct GdpString {
+pub struct Text {
     /// 文本，按字节数读取，保留内嵌 NUL。
     pub text: String,
     /// 判定（1.5 新增，目前未使用）；剩余 0 字节时为 0。
@@ -238,10 +238,10 @@ pub struct CircleFeature {
 ///
 /// `size` 必须等于 `frame.len()` 且 ≥ 6，CAS 必须完好，否则返回 `Err`：字节流已经无法信任，由连接层决定断开。
 /// CAS 之后的部分解析失败不返回 `Err`，而是 [`Body::Invalid`]。
-pub fn decode_message(mut frame: Bytes) -> Result<Message, Error> {
+pub fn decode_message(mut frame: Bytes) -> Result<Message, DecodeError> {
     let message = section(&mut frame, 4)?;
     if frame.has_remaining() {
-        return Err(Error::Malformed);
+        return Err(DecodeError::Malformed);
     }
     decode_sized(message)
 }
@@ -249,7 +249,7 @@ pub fn decode_message(mut frame: Bytes) -> Result<Message, Error> {
 /// 解码控制通道 `/dataSources` 流的 bin：连续的完整消息，边界由每条消息的 `size` 决定，`size` 的规则与
 /// [`decode_message`] 相同。这里假定流载荷与 GDP 连接上的消息逐字节相同，见
 /// [协议假设 T4](crate::docs::assumptions)。
-pub fn decode_all(mut payload: Bytes) -> Result<Vec<Message>, Error> {
+pub fn decode_all(mut payload: Bytes) -> Result<Vec<Message>, DecodeError> {
     let mut messages = Vec::new();
     while payload.has_remaining() {
         messages.push(decode_sized(section(&mut payload, 4)?)?);
@@ -258,7 +258,7 @@ pub fn decode_all(mut payload: Bytes) -> Result<Vec<Message>, Error> {
 }
 
 /// `size` 之后的部分：类型、CAS 与类型相关部分。
-fn decode_sized(mut buf: Bytes) -> Result<Message, Error> {
+fn decode_sized(mut buf: Bytes) -> Result<Message, DecodeError> {
     let ty = buf.try_get_u16_le()?;
     let cas = Cas::decode(&mut buf)?;
     let body = decode_body(ty, &mut buf).unwrap_or_else(Body::Invalid);
@@ -267,7 +267,7 @@ fn decode_sized(mut buf: Bytes) -> Result<Message, Error> {
 
 impl Cas {
     /// 读取 CAS 段：`spaceType` … `isLastMsg` 是 1.0 之前就有的必需字段，`gdpId` 可选。
-    fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let s = &mut section(buf, 4)?;
         let space_type = s.try_get_u8()?;
         let transform = read_bool(s)?
@@ -292,7 +292,7 @@ impl Cas {
 }
 
 /// 按类型解码 CAS 之后的部分。
-fn decode_body(ty: u16, buf: &mut Bytes) -> Result<Body, Error> {
+fn decode_body(ty: u16, buf: &mut Bytes) -> Result<Body, DecodeError> {
     let read_f64 = Bytes::try_get_f64_le;
     Ok(match ty {
         1 => Body::Signal,
@@ -310,7 +310,7 @@ fn decode_body(ty: u16, buf: &mut Bytes) -> Result<Body, Error> {
             decision: buf.try_get_u8()?,
             position: optional(buf, |b| array(b, read_f64)),
         }),
-        20 => Body::String(GdpString {
+        20 => Body::String(Text {
             text: text(buf, 4)?,
             decision: optional(buf, Bytes::try_get_u8).unwrap_or(0),
             position: optional(buf, |b| array(b, read_f64)),
@@ -338,7 +338,7 @@ fn decode_body(ty: u16, buf: &mut Bytes) -> Result<Body, Error> {
 
 impl Stamp {
     /// 读取 58 字节的属性段。
-    fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let s = &mut section(buf, 2)?;
         Ok(Self {
             frame_index: s.try_get_u64_le()?,
@@ -356,18 +356,18 @@ impl Stamp {
 ///
 /// 段内读取以返回的切片为界，未读的字段随段尾一起跳过（向前兼容）。长度小于自身宽度或超出外层段时报
 /// `Malformed`，防止错位读进下一段。
-fn section(buf: &mut Bytes, width: usize) -> Result<Bytes, Error> {
+fn section(buf: &mut Bytes, width: usize) -> Result<Bytes, DecodeError> {
     let size = buf.try_get_uint_le(width)?;
     usize::try_from(size)
         .ok()
         .and_then(|size| size.checked_sub(width))
         .and_then(|len| take(buf, len).ok())
-        .ok_or(Error::Malformed)
+        .ok_or(DecodeError::Malformed)
 }
 
 /// 两个尺寸的乘积。溢出时数据不可能放进消息，按截断处理。
-fn product(a: usize, b: usize) -> Result<usize, Error> {
-    a.checked_mul(b).ok_or(Error::Truncated)
+fn product(a: usize, b: usize) -> Result<usize, DecodeError> {
+    a.checked_mul(b).ok_or(DecodeError::Truncated)
 }
 
 /// 读取 `count` 个各占 `N` 字节的小端元素，`read` 把一个元素的字节转换为值。先确认字节够再分配，声明巨大计数的
@@ -376,7 +376,7 @@ fn read_vec<T, const N: usize>(
     buf: &mut Bytes,
     count: usize,
     read: impl Fn([u8; N]) -> T,
-) -> Result<Vec<T>, Error> {
+) -> Result<Vec<T>, DecodeError> {
     let data = take(buf, product(count, N)?)?;
     // chunks_exact 的每块恰好 N 字节，转换总是成功，默认值不会出现；map 让 collect 得到确切长度，只分配一次。
     Ok(data
@@ -399,8 +399,8 @@ fn triple<T>(b: [u8; 12], read: fn([u8; 4]) -> T) -> [T; 3] {
 fn read_items<T>(
     buf: &mut Bytes,
     count: u32,
-    mut read: impl FnMut(&mut Bytes) -> Result<T, Error>,
-) -> Result<Vec<T>, Error> {
+    mut read: impl FnMut(&mut Bytes) -> Result<T, DecodeError>,
+) -> Result<Vec<T>, DecodeError> {
     let mut items = Vec::new();
     for _ in 0..count {
         items.push(read(buf)?);
@@ -438,7 +438,26 @@ fn read_bool(buf: &mut Bytes) -> Result<bool, TryGetError> {
 }
 
 /// 读取以 `width` 字节小端长度开头的文本（线上不带结尾 NUL），保留全部字节，非法 UTF-8 替换为 U+FFFD。
-fn text(buf: &mut Bytes, width: usize) -> Result<String, Error> {
+fn text(buf: &mut Bytes, width: usize) -> Result<String, DecodeError> {
     let len = usize::try_from(buf.try_get_uint_le(width)?).unwrap_or(usize::MAX);
     Ok(String::from_utf8_lossy(&take(buf, len)?).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+
+    use super::{DecodeError, read_vec};
+
+    // 内存安全约定：所有 GDP 数组共用的 `read_vec` 先确认字节够再分配，声明巨大计数（包括乘法溢出）的坏消息
+    // 只得到 Truncated，输入原样留下。lint 只禁止 panic，拦不住按网络输入分配巨量内存。
+    #[test]
+    fn huge_count_is_truncated_before_allocation() {
+        let mut buf = Bytes::from_static(&[0; 8]);
+        for count in [3, u32::MAX as usize, usize::MAX] {
+            let read = read_vec(&mut buf, count, u32::from_le_bytes);
+            assert_eq!(read, Err(DecodeError::Truncated));
+        }
+        assert_eq!(read_vec(&mut buf, 2, u32::from_le_bytes), Ok(vec![0, 0]));
+    }
 }

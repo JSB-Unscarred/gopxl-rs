@@ -50,7 +50,7 @@ const ANNOUNCE: u64 = 0x1001;
 /// 发现到的一个实例。
 ///
 /// GoPxL 实例来自 Announce 的 JSON（[`parse_announce`]），经典实例来自 `GetIP` / `GetInfo` 回复
-/// （[`classic::handle_reply`]）。
+/// （[`classic::parse_reply`]）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -107,7 +107,7 @@ impl Instance {
 /// 发现报文的解析错误。每种错误都只意味着丢弃这条数据报、继续接收。
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum DiscoveryError {
+pub enum DecodeError {
     /// 数据报短于固定布局，签名、`MsgId` 或状态不符，或 JSON 不是 UTF-8、顶层不是对象。
     #[error("malformed discovery datagram")]
     Malformed,
@@ -120,7 +120,7 @@ pub enum DiscoveryError {
 }
 
 /// 越界读取意味着数据报短于它的固定布局。
-impl From<TryGetError> for DiscoveryError {
+impl From<TryGetError> for DecodeError {
     fn from(_: TryGetError) -> Self {
         Self::Malformed
     }
@@ -142,26 +142,26 @@ fn put_u64s(out: &mut [u8], fields: &[u64]) {
 
 /// 解析 Announce，约定见模块文档。状态 ≠ 1 时置 `truncated`；字段缺失
 /// 或类型不对时取默认值（`None` / 0 / false / `""`）；Discover 与 `SetIp`（包括自己发出的）返回
-/// [`DiscoveryError::Command`]。
-pub fn parse_announce(datagram: &[u8]) -> Result<Instance, DiscoveryError> {
+/// [`DecodeError::Command`]。
+pub fn parse_announce(datagram: &[u8]) -> Result<Instance, DecodeError> {
     let mut buf = datagram;
     let _length = buf.try_get_u64_le()?;
     let msg_id = buf.try_get_u64_le()?;
     if buf.try_get_u64_le()? != SIGNATURE {
-        return Err(DiscoveryError::Malformed);
+        return Err(DecodeError::Malformed);
     }
     match msg_id {
         ANNOUNCE => {}
-        DISCOVER | SET_IP => return Err(DiscoveryError::Command),
-        _ => return Err(DiscoveryError::Malformed),
+        DISCOVER | SET_IP => return Err(DecodeError::Command),
+        _ => return Err(DecodeError::Malformed),
     }
     let status = buf.try_get_i64_le()?;
     let json = buf.split(|&b| b == 0).next().unwrap_or_default();
     let json: Value = std::str::from_utf8(json)
-        .map_err(|_| DiscoveryError::Malformed)?
+        .map_err(|_| DecodeError::Malformed)?
         .parse()?;
     if json.as_map().is_none() {
-        return Err(DiscoveryError::Malformed);
+        return Err(DecodeError::Malformed);
     }
     Ok(Instance {
         classic: false,

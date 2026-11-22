@@ -26,7 +26,7 @@ async fn main() -> common::Result {
     let payload = r#"{"type":"ProfileBoundingBox","autoConnect":false,"position":0}"#;
     let payload = payload.parse::<Value>()?;
     println!("\nAdding new tool: {}...", payload["type"]);
-    client.create(TOOLS_PATH, payload).response().await?;
+    client.create(TOOLS_PATH, payload).await?;
 
     let tools = system.resource(TOOLS_PATH).child_paths(rel::ITEM).await?;
     let tool_path = tools.first().ok_or("/tools has no item")?;
@@ -40,7 +40,7 @@ async fn main() -> common::Result {
     } else {
         println!("\nEnabling tool region...");
         let payload = r#"{"parameters":{"UseRegion":true}}"#.parse::<Value>()?;
-        client.update(tool_path, payload).response().await?;
+        client.update(tool_path, payload).await?;
         let id = common::read_at(client, tool_path, "/id").await?;
         println!("Tool ID: {}", common::text(&id));
     }
@@ -48,13 +48,13 @@ async fn main() -> common::Result {
     println!("\nUpdating tool ID...");
     let mut payload = Value::object();
     payload.set("extId", TOOL_ID)?;
-    client.update(tool_path, payload).response().await?;
+    client.update(tool_path, payload).await?;
     println!("Tool ID: {TOOL_ID}");
 
     println!("\nModifying tool region...");
     let payload = r#"{"parameters":{"Region":{"height":10.0,"width":10.0,"x":5.0,"z":5.0}}}"#
         .parse::<Value>()?;
-    client.update(TOOL_PATH, payload).response().await?;
+    client.update(TOOL_PATH, payload).await?;
 
     let data_sources = system
         .resource("/dataSources/")
@@ -72,23 +72,17 @@ async fn main() -> common::Result {
     payload.set("dataSource", common::scan_source("topUniformProfile"))?;
     client
         .update(&format!("{TOOL_PATH}/inputs/ProfileInput"), payload)
-        .response()
         .await?;
 
     println!("\nEnabling measurement output...");
     let payload = r#"{"enabled":true}"#.parse::<Value>()?;
     client
         .update(&format!("{TOOL_PATH}/outputs/X"), payload)
-        .response()
         .await?;
 
     // 给工具 1 s 处理扫描数据、算出测量值。
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let metrics = client
-        .read(&format!("{TOOL_PATH}/metrics"))
-        .response()
-        .await?
-        .payload;
+    let metrics = client.read(&format!("{TOOL_PATH}/metrics")).await?.payload;
     let value = metrics
         .pointer("/outputsByExtId/X/value")
         .ok_or("tool metrics have no value for output X")?;

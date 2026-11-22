@@ -4,7 +4,7 @@
 //!
 //! - 编解码：纯函数与数据结构，不做 I/O、不起任务。[`value`](crate::value)（[`Value`](crate::Value) 与
 //!   MessagePack）、[`frame`](crate::frame)（长度前缀帧）、[`control`](crate::control)（控制通道消息、请求与应答的
-//!   配对队列 `ControlCore`、订阅匹配 [`SubscriptionExpr`](crate::control::SubscriptionExpr)）、[`gdp`](crate::gdp)
+//!   等待队列、订阅匹配 [`SubscriptionExpr`](crate::control::SubscriptionExpr)）、[`gdp`](crate::gdp)
 //!   （GDP 消息）、[`discovery`](crate::discovery)（发现报文）、[`schema`](crate::schema)（schema 导航与校验）。
 //! - 连接：tokio 任务与 socket。主连接 [`Connection`](crate::control::Connection) / [`Client`](crate::control::Client)、
 //!   流连接 [`StreamHandle`](crate::control::StreamHandle)、文件传输连接 [`Client::transfer`](crate::control::Client::transfer)、
@@ -16,12 +16,12 @@
 //!
 //! ## 数据流
 //!
-//! 控制通道的请求：[`Transaction::response`](crate::control::Transaction::response) → 取写锁 → 在配对队列末尾登记，
+//! 控制通道的请求：`.await` 一个 [`Transaction`](crate::control::Transaction) → 取写锁 → 在等待队列末尾登记，
 //! 得到 `oneshot` 接收端 → 写出整帧 → 释放写锁 → 等应答（带超时）。服务端按请求顺序应答，所以每个应答交给队首的
 //! 登记项。
 //!
 //! 主连接的读任务：socket → [`FrameReader`](crate::frame::FrameReader) → [`Inbound::decode`](crate::control::Inbound::decode)
-//! → 取分派锁（保护配对队列与订阅表）→ 应答交给队首登记项（等待方已超时或放弃时直接丢弃该应答），通知按
+//! → 取分派锁（保护等待队列与订阅表）→ 应答交给队首登记项（等待方已超时或放弃时直接丢弃该应答），通知按
 //! [`SubscriptionExpr::delivers`](crate::control::SubscriptionExpr::delivers) 放进各订阅的有界队列（满了丢最老的，
 //! 丢掉的条数由 [`Notice::Lagged`](crate::control::Notice::Lagged) 报告）。
 //!
@@ -49,7 +49,7 @@
 //! - [`Subscription`](crate::control::Subscription) 拥有自己的队列，读任务只持 `Weak`。
 //!   [`unsubscribe`](crate::control::Subscription::unsubscribe) 或 Drop 时从订阅表注销；同一表达式的最后一个本地订阅
 //!   写出 `unSub`（Drop 时交给一个 task）。
-//! - [`Transaction`](crate::control::Transaction) 持 `Client` 克隆与请求，`response` 时才写出。
+//! - [`Transaction`](crate::control::Transaction) 持 `Client` 克隆与请求，`.await` 时才写出。
 //! - `Resource` 由调用方唯一拥有：持 `Client`、数据与 schema 缓存、可选的 `Subscription`。
 //! - `FrameReader` 切出的帧独占内存；解码得到的 `Value::Bin` 与 GDP 字节切片引用所在的帧，多字节数组解码为自有的
 //!   `Vec`。`Value` 是值语义，`Clone` 深拷贝（`Bin` 只加引用计数）。
@@ -69,25 +69,19 @@
 //!
 //! ## 错误
 //!
-//! - 值的读取（`pointer`、`Index`、`as_*`）返回 `Option` 或 `&Value::Nil`。
-//! - [`PointerError`](crate::PointerError)：`Value::set` 的指针穿过标量或不存在的数组下标，文档不变。
-//! - [`msgpack::EncodeError`](crate::value::msgpack::EncodeError)：长度超过 `u32::MAX`；
-//!   [`msgpack::DecodeError`](crate::value::msgpack::DecodeError)：消息体不是一条完整、合法的 MessagePack 文档；
-//!   `serde_json::Error`：JSON 文本不合法；`serde::de::value::Error`：`T::deserialize(&value)` 失败。
-//! - [`FrameError`](crate::frame::FrameError)：读取失败、读取超时、帧中途 EOF 或长度越界，连接随之关闭。
-//! - [`control::InboundError`](crate::control::InboundError)：服务端从不产生的帧，连接随之关闭；未知的 `type` 是
-//!   `Inbound::Other`。
-//! - [`gdp::Error`](crate::gdp::Error)：`Truncated`、`Malformed`。消息头或公共属性段（CAS）坏掉时 `decode_message`
-//!   返回 `Err`，之后的部分坏掉时 `body` 为 `Body::Invalid`。
-//! - [`discovery::DiscoveryError`](crate::discovery::DiscoveryError)：丢弃该数据报；`Command` 是客户端发出的命令。
-//! - [`DisconnectReason`](crate::DisconnectReason)：`Closed`（本端关闭）、`Eof`（服务端关闭）、`Read` / `Write`
-//!   （socket 错误或超时）、`Decode`（坏帧）；同一条连接上所有挂起的请求得到同一个 `Arc`。
-//! - [`Error`](crate::Error)：`Connect`、`Timeout`（迟到的应答被丢弃，连接照常可用）、`Disconnected`、`Request`
-//!   （`status` 不是 OK，携带完整响应）、`Payload`（要读取的字段缺失或无法反序列化）、`InvalidArgument`、
-//!   `Validation`（补丁不符合 schema，请求未发出）。
-//! - [`gdp::RecvError`](crate::gdp::RecvError)：`Timeout`、`Incomplete`（已收到的保留）、`Disconnected`。
-//! - [`control::SubExprError`](crate::control::SubExprError)：订阅表达式含正则元字符或 NUL，或无法编译。
-//! - schema：[`schema_for_path`](crate::schema::schema_for_path) 找不到路径时为 `None`；
-//!   [`validate`](crate::schema::validate) 返回被违反的关键字列表，空表即通过。
+//! 各类型的变体与含义见它自己的文档，这里只列类型与跨类型的规则。
+//!
+//! - 值与编解码：[`PointerError`](crate::PointerError)、[`msgpack::EncodeError`](crate::value::msgpack::EncodeError)、
+//!   [`msgpack::DecodeError`](crate::value::msgpack::DecodeError)、[`FrameError`](crate::frame::FrameError)、
+//!   [`control::DecodeError`](crate::control::DecodeError)、[`gdp::DecodeError`](crate::gdp::DecodeError)、
+//!   [`discovery::DecodeError`](crate::discovery::DecodeError)、
+//!   [`SubscriptionExprError`](crate::control::SubscriptionExprError)。
+//! - 连接、`System` 与 `Resource`：[`Error`](crate::Error)、[`DisconnectReason`](crate::DisconnectReason)、
+//!   [`gdp::RecvError`](crate::gdp::RecvError)。
+//! - 值的读取（`pointer`、`Index`、`as_*`）不报错，返回 `Option` 或 `&Value::Nil`；
+//!   [`schema::validate`](crate::schema::validate) 返回被违反的关键字列表，空表即通过。
+//! - 控制通道上的 `FrameError` 与 `control::DecodeError` 意味着字节流不可信，连接随之断开；同一条连接上所有挂起的
+//!   请求得到同一个 `Arc<DisconnectReason>`。GDP 连接上解码失败的消息只丢弃这一条，发现的坏数据报同样只丢弃。
+//! - `Error::Timeout` 不断开连接：迟到的应答被丢弃，后面的请求照常配对。
 //!
 //! 未经真机验证的协议假设见 [`assumptions`](crate::docs::assumptions)。

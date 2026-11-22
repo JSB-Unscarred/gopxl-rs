@@ -84,7 +84,8 @@ impl System {
         })
     }
 
-    /// 开启或关闭快速编辑：`update /system {"quickEditEnabled": enabled}`。快速编辑下修改配置不会对已有的扫描数据重新计算。
+    /// 开启或关闭快速编辑：`update /system {"quickEditEnabled": enabled}`。快速编辑下修改配置不会对已有的扫描
+    /// 数据重新计算。
     pub async fn set_quick_edit(&self, enabled: bool) -> Result<()> {
         self.res("/system").set("/quickEditEnabled", enabled).await
     }
@@ -126,10 +127,7 @@ impl System {
 
     /// `call /system/commands/<name>`。
     async fn command(&self, name: &str) -> Result<()> {
-        self.res("/system")
-            .command(name, Value::object())
-            .response()
-            .await?;
+        self.res("/system").command(name, Value::object()).await?;
         Ok(())
     }
 

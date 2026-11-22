@@ -2,7 +2,7 @@
 
 use bytes::{Buf, Bytes};
 
-use super::{Error, read_vec, section, take};
+use super::{DecodeError, read_vec, section, take};
 
 /// 轮廓属性。毫米坐标为 `offset + scale × 原始值`，由调用方换算。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +43,7 @@ pub struct ProfilePointCloud {
 
 impl ProfileAttrs {
     /// 读取属性段，另返回点数 W 与强度字节数 iW。
-    fn decode(buf: &mut Bytes) -> Result<(Self, usize, usize), Error> {
+    fn decode(buf: &mut Bytes) -> Result<(Self, usize, usize), DecodeError> {
         let s = &mut section(buf, 2)?;
         let width = s.try_get_u32_le()? as usize;
         let intensity_width = s.try_get_u32_le()? as usize;
@@ -60,7 +60,7 @@ impl ProfileAttrs {
 
 impl UniformProfile {
     /// 读取属性段与段外的数据。数据不足报 `Truncated`。
-    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let (attrs, width, intensity_width) = ProfileAttrs::decode(buf)?;
         Ok(Self {
             attrs,
@@ -72,7 +72,7 @@ impl UniformProfile {
 
 impl ProfilePointCloud {
     /// 读取属性段与段外的数据。数据不足报 `Truncated`。
-    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let (attrs, width, intensity_width) = ProfileAttrs::decode(buf)?;
         Ok(Self {
             attrs,

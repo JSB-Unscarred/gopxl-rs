@@ -11,7 +11,7 @@ use common::{
     ACTIVE_AREA_PATH, DIGITAL_OUTPUT_PATH, DIO_TRIGGER_EVENT_PATH, DIO_TRIGGER_SOFTWARE,
     EXPOSURE_MODE_MULTI, EXPOSURE_MODE_PATH, EXPOSURE_MODE_SINGLE, MULTI_EXPOSURE_PATH,
     SCANNER_PATH, SENSOR_PATH, SINGLE_EXPOSURE_PATH, TRIGGER_MODE_SOFTWARE, TRIGGER_SOURCE_PATH,
-    section, trigger_event_name,
+    report, section, trigger_event_name,
 };
 use gopxl::resource::rel;
 use gopxl::{System, Value};
@@ -33,10 +33,7 @@ async fn main() -> common::Result {
 
     system.start().await?;
     println!("Triggering scan using software...");
-    scanner
-        .action("trigger", Value::object())
-        .response()
-        .await?;
+    scanner.action("trigger", Value::object()).await?;
     system.stop().await?;
 
     section("Configuration 2: Update single exposure.");
@@ -116,10 +113,7 @@ async fn configure_digital_output(system: &System) -> common::Result {
     // target：定时脉冲的时间（µs）或编码器位置（mm）；value：true 为高电平。
     println!("\nTriggering single non-scheduled pulse...");
     let args = r#"{"parameter":{"target":0,"value":true}}"#.parse::<Value>()?;
-    if let Err(e) = port.command("trigger", args).response().await {
-        eprintln!("Error: {e}");
-        eprintln!("Failed to trigger digital output pulse.");
-    }
+    report(port.command("trigger", args).await);
 
     // signalType：0 为脉冲，1 为连续。
     println!("\nChanging configurations for a continuous scheduled pulse...");
@@ -128,9 +122,6 @@ async fn configure_digital_output(system: &System) -> common::Result {
 
     println!("Triggering continuous scheduled pulse...");
     let args = r#"{"parameter":{"target":0}}"#.parse::<Value>()?;
-    if let Err(e) = port.command("trigger", args).response().await {
-        eprintln!("Error: {e}");
-        eprintln!("Failed to trigger continuous scheduled pulse.");
-    }
+    report(port.command("trigger", args).await);
     Ok(())
 }

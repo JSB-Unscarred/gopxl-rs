@@ -20,7 +20,6 @@ async fn main() -> common::Result {
             common::SENSOR_2D_PATH,
             r#"{"parameters":{"generalSettings":{"exposure":10.0}}}"#.parse::<Value>()?,
         )
-        .response()
         .await?;
 
     client
@@ -28,7 +27,6 @@ async fn main() -> common::Result {
             "/tools/",
             r#"{"type":"ImageFilter","autoConnect":true,"position":0}"#.parse::<Value>()?,
         )
-        .response()
         .await?;
     println!("New tool added: ImageFilter");
 

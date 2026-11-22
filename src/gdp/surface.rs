@@ -2,7 +2,9 @@
 
 use bytes::{Buf, Bytes};
 
-use super::{Error, PixelFormat, array, optional, product, read_bool, read_vec, section, take};
+use super::{
+    DecodeError, PixelFormat, array, optional, product, read_bool, read_vec, section, take,
+};
 
 /// 表面属性。毫米坐标为 `offset + scale × 原始值`（统一表面的 x、y 原始值是列、行下标），由调用方换算。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,7 +50,7 @@ impl SurfaceAttrs {
     }
 
     /// 读取属性段。点云在 exposure 之后、强度格式之前多一个 isAdjacent，一并返回（统一表面为 false）。
-    fn decode(buf: &mut Bytes, point_cloud: bool) -> Result<(Self, bool), Error> {
+    fn decode(buf: &mut Bytes, point_cloud: bool) -> Result<(Self, bool), DecodeError> {
         let s = &mut section(buf, 2)?;
         let length = s.try_get_u32_le()?;
         let width = s.try_get_u32_le()?;
@@ -83,13 +85,13 @@ impl SurfaceAttrs {
     }
 
     /// 点数 L×W。
-    fn point_count(&self) -> Result<usize, Error> {
+    fn point_count(&self) -> Result<usize, DecodeError> {
         product(self.length as usize, self.width as usize)
     }
 
     /// 紧跟点数组的 iL 行强度。只检查剩余字节够不够，多出的字节忽略；`/dataSources` 流的载荷按同一
     /// 规则解码，见 [协议假设 T4](crate::docs::assumptions)。
-    fn take_intensity(&self, buf: &mut Bytes) -> Result<Bytes, Error> {
+    fn take_intensity(&self, buf: &mut Bytes) -> Result<Bytes, DecodeError> {
         let len = product(self.intensity_length as usize, self.intensity_row_size())?;
         Ok(take(buf, len)?)
     }
@@ -121,7 +123,7 @@ pub struct SurfacePointCloud {
 
 impl UniformSurface {
     /// 读取属性段与段外的数据。
-    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let (attrs, _) = SurfaceAttrs::decode(buf, false)?;
         Ok(Self {
             attrs,
@@ -133,7 +135,7 @@ impl UniformSurface {
 
 impl SurfacePointCloud {
     /// 读取属性段与段外的数据。
-    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, Error> {
+    pub(super) fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let (attrs, is_adjacent) = SurfaceAttrs::decode(buf, true)?;
         Ok(Self {
             attrs,

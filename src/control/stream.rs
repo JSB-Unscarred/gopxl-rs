@@ -9,13 +9,13 @@ use std::time::Duration;
 
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
 
 use super::client::{CONNECT_TIMEOUT, Client, await_reply, encode};
 use super::{HEADER_LEN, Inbound, Method, Reply, Request, StreamMessage};
 use crate::error::{DisconnectReason, Error, Result};
 use crate::frame::FrameReader;
 use crate::net::{self, Link, MAX_FRAME};
+use crate::value::Value;
 
 /// 等待 `stream` 应答的超时。
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -29,8 +29,8 @@ const QUEUE: usize = 4;
 /// 服务端在连接关闭时清理流。
 ///
 /// 每个流一条连接，因为流的应答之后还可能出现不属于任何请求的响应：流自行结束与 `cancelStream` 同时发生时，
-/// `cancelStream` 会得到一个多余的响应；服务端的 `removeStream` / `streamStart` 失败时也会多发一个响应。在主连接
-/// 上它们会被当作下一个请求的应答，此后响应与请求全部错配；在流自己的连接上，应答之后的响应一律忽略。
+/// `cancelStream` 会得到一个多余的响应；服务端开始或移除流失败时也会多发一个响应。在主连接上它们会被当作
+/// 下一个请求的应答，此后响应与请求全部错配；在流自己的连接上，应答之后的响应一律忽略。
 #[derive(Debug)]
 pub struct StreamHandle {
     link: Arc<Link>,
@@ -44,11 +44,7 @@ impl Client {
     pub async fn open_stream(&self, path: &str, payload: impl Into<Value>) -> Result<StreamHandle> {
         let request = Request::with_payload(Method::Stream, path, payload);
         let frame = encode(&request)?;
-        let stream = net::connect(self.addr(), CONNECT_TIMEOUT).await?;
-        let link = Link::new(&stream).map_err(|source| Error::Connect {
-            addr: self.addr(),
-            source,
-        })?;
+        let (stream, link) = Link::connect(self.addr(), CONNECT_TIMEOUT).await?;
         let (reader, mut writer) = stream.into_split();
         // 写出失败时 socket 随返回关闭。
         net::write_all(&mut writer, &frame)
@@ -79,7 +75,8 @@ impl Client {
 }
 
 impl StreamHandle {
-    /// 取出下一条流消息，一直等待。连接断开后（已取完通道里的消息）返回 `Err(Disconnected)`。
+    /// 取出下一条流消息，一直等待；要限时就套一层 `tokio::time::timeout`。连接断开后（已取完通道里的消息）返回
+    /// `Err(Disconnected)`。
     ///
     /// 结束消息（`state` 为 `Complete` / `Abort`，`status` 为结束原因）照常取出，之后服务端删除流，连接仍然打开：
     /// 调用方据此停止接收并 drop 句柄。`/dataSources` 的数据可能紧跟在结束消息之后（服务端每轮先写响应队列、再写
@@ -89,15 +86,6 @@ impl StreamHandle {
             .recv()
             .await
             .ok_or_else(|| Error::Disconnected(self.link.disconnected()))
-    }
-
-    /// 取出下一条流消息，最多等待 `limit`；超时返回 `Ok(None)`。
-    pub async fn recv_timeout(&mut self, limit: Duration) -> Result<Option<StreamMessage>> {
-        match timeout(limit, self.messages.recv()).await {
-            Ok(Some(message)) => Ok(Some(message)),
-            Ok(None) => Err(Error::Disconnected(self.link.disconnected())),
-            Err(_) => Ok(None),
-        }
     }
 
     /// 取出已到达的下一条流消息，不等待。
@@ -130,6 +118,8 @@ async fn read_stream(
     let mut frames = FrameReader::new(HEADER_LEN, MAX_FRAME);
     // 应答之前到达的流消息；`None` 表示已经应答。
     let mut early = Some(Vec::new());
+    // 接收端（句柄）已丢弃。
+    let closed = |_| DisconnectReason::Closed;
     loop {
         let frame = net::read_frame(&mut reader, &mut frames, Duration::MAX)
             .await?
@@ -141,23 +131,15 @@ async fn read_stream(
                         .send(Ok(response))
                         .map_err(|_| DisconnectReason::Closed)?;
                     for message in early {
-                        messages
-                            .send(message)
-                            .await
-                            .map_err(|_| DisconnectReason::Closed)?;
+                        messages.send(message).await.map_err(closed)?;
                     }
                 }
             }
             Inbound::Stream(message) => match &mut early {
                 Some(early) => early.push(message),
-                None => messages
-                    .send(message)
-                    .await
-                    .map_err(|_| DisconnectReason::Closed)?,
+                None => messages.send(message).await.map_err(closed)?,
             },
             Inbound::Notification(_) | Inbound::Other => {}
         }
     }
 }
-
-use crate::value::Value;

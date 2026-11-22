@@ -26,7 +26,6 @@ async fn main() -> common::Result {
         "uniformSpacingEnabled":true,"individualLayersEnabled":false}}}"#;
     client
         .update(common::SCANNER_PATH, spacing.parse::<Value>()?)
-        .response()
         .await?;
 
     common::enable_gdp(client).await?;
@@ -36,7 +35,6 @@ async fn main() -> common::Result {
     let single = r#"{"parameters":{"layerSettings":{"layerCount":1}}}"#;
     client
         .update(common::SENSOR_PATH, single.parse::<Value>()?)
-        .response()
         .await?;
     // individualLayersEnabled 为 false 时各层只合并为数组输出（见手册），`...Layer0` 数据源不存在；层数为 1 的
     // 数组即单个轮廓，所以添加数组。
@@ -48,13 +46,11 @@ async fn main() -> common::Result {
 
     client
         .call(REMOVE_ALL_OUTPUTS_PATH, Value::object())
-        .response()
         .await?;
     println!("Configuring sensor for multiple layer profile array output...");
     let multiple = r#"{"parameters":{"layerSettings":{"layerCount":8}}}"#;
     client
         .update(common::SENSOR_PATH, multiple.parse::<Value>()?)
-        .response()
         .await?;
     println!("Adding array of profiles to GDP output...");
     common::add_output(client, &common::scan_source("topUniformProfileArray"), 0).await?;
@@ -66,11 +62,9 @@ async fn main() -> common::Result {
     let separated = r#"{"parameters":{"scanModeSettings":{"individualLayersEnabled":true}}}"#;
     client
         .update(common::SCANNER_PATH, separated.parse::<Value>()?)
-        .response()
         .await?;
     client
         .call(REMOVE_ALL_OUTPUTS_PATH, Value::object())
-        .response()
         .await?;
     for layer in 0..8 {
         println!("Adding profile layer {layer} to GDP output...");

@@ -1,9 +1,9 @@
 //! 连接层的公共设施：四种连接（主连接、流连接、文件传输连接、GDP 连接）都经 [`connect`] 建立，帧经
-//! [`read_frame`] 读取、[`write_all`] 写出；有读任务的连接与句柄共享一个 [`Link`]。
+//! [`read_frame`] 读取、[`write_all`] 写出；有读任务的连接与句柄共享一个 [`Link`]（[`Link::connect`]）。
 
 use std::io::{self, ErrorKind};
 use std::net::{Shutdown, SocketAddr};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -106,12 +106,18 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub(crate) fn new(stream: &TcpStream) -> io::Result<Self> {
-        Ok(Self {
-            socket: SockRef::from(stream).try_clone()?.into(),
+    /// [`connect`]，再为这条连接建立 `Link`；复制 shutdown 用的句柄失败同样报 `Connect`。
+    pub(crate) async fn connect(addr: SocketAddr, limit: Duration) -> Result<(TcpStream, Self)> {
+        let stream = connect(addr, limit).await?;
+        let socket = SockRef::from(&stream)
+            .try_clone()
+            .map_err(|source| Error::Connect { addr, source })?;
+        let link = Self {
+            socket: socket.into(),
             reason: OnceLock::new(),
             reader: OnceLock::new(),
-        })
+        };
+        Ok((stream, link))
     }
 
     /// 登记读任务，[`finish`](Self::finish) 时中止它。
@@ -144,9 +150,4 @@ impl Link {
         let reason = self.reason().cloned();
         reason.unwrap_or_else(|| Arc::new(DisconnectReason::Closed))
     }
-}
-
-/// 取锁并忽略中毒：临界区内不调用用户代码、不跨 await，也不做会 panic 的操作，数据不会处于半更新状态。
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

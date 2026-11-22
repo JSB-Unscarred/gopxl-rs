@@ -9,7 +9,7 @@ use common::{
     ACTIVE_AREA_PATH, DIGITAL_OUTPUT_PATH, DIO_TRIGGER_EVENT_PATH, DIO_TRIGGER_SOFTWARE,
     EXPOSURE_MODE_MULTI, EXPOSURE_MODE_PATH, EXPOSURE_MODE_SINGLE, MULTI_EXPOSURE_PATH,
     SCANNER_PATH, SENSOR_PATH, SINGLE_EXPOSURE_PATH, TRIGGER_MODE_SOFTWARE, TRIGGER_SOURCE_PATH,
-    section, trigger_event_name,
+    report, section, trigger_event_name,
 };
 use gopxl::Value;
 use gopxl::control::Client;
@@ -27,13 +27,12 @@ async fn main() -> common::Result {
     let mut payload = Value::object();
     payload.set(TRIGGER_SOURCE_PATH, TRIGGER_MODE_SOFTWARE)?;
     println!("Setting scanner trigger source to \"Software\"...");
-    client.update(SCANNER_PATH, payload).response().await?;
+    client.update(SCANNER_PATH, payload).await?;
 
     system.start().await?;
     println!("Triggering scan using software...");
     client
         .call(&format!("{SCANNER_PATH}/actions/trigger"), Value::object())
-        .response()
         .await?;
     system.stop().await?;
 
@@ -42,7 +41,7 @@ async fn main() -> common::Result {
     payload.set(EXPOSURE_MODE_PATH, EXPOSURE_MODE_SINGLE)?;
     payload.set(SINGLE_EXPOSURE_PATH, 1200)?;
     println!("Setting single exposure to 1200...");
-    client.update(SENSOR_PATH, payload).response().await?;
+    client.update(SENSOR_PATH, payload).await?;
     let exposure = common::read_at(client, SENSOR_PATH, SINGLE_EXPOSURE_PATH).await?;
     println!("Exposure value: {exposure}");
 
@@ -54,14 +53,14 @@ async fn main() -> common::Result {
         [1080, 2010, 5040].map(Value::from).to_vec(),
     )?;
     println!("Setting multiple exposures...");
-    client.update(SENSOR_PATH, payload).response().await?;
+    client.update(SENSOR_PATH, payload).await?;
     let exposures = common::read_at(client, SENSOR_PATH, MULTI_EXPOSURE_PATH).await?;
     println!("Multi-exposure values: {exposures}");
 
     section("Configuration 4: Update sensor name.");
     println!("Setting display name...");
     let payload = r#"{"displayName":"Main-Sensor-Change"}"#.parse::<Value>()?;
-    client.update(SENSOR_PATH, payload).response().await?;
+    client.update(SENSOR_PATH, payload).await?;
     let name = common::read_at(client, SENSOR_PATH, "/displayName").await?;
     println!("Display name: {name}");
 
@@ -70,7 +69,7 @@ async fn main() -> common::Result {
     let mut payload = Value::object();
     payload.set(&format!("{ACTIVE_AREA_PATH}/width"), 3.5)?;
     println!("Updating active area...");
-    client.update(SENSOR_PATH, payload).response().await?;
+    client.update(SENSOR_PATH, payload).await?;
     let area = common::read_at(client, SENSOR_PATH, ACTIVE_AREA_PATH).await?;
     println!("Active area: {area}");
 
@@ -88,36 +87,26 @@ async fn main() -> common::Result {
 async fn configure_digital_output(client: &Client) -> common::Result {
     println!("Enabling Digital Output...");
     let payload = r#"{"enabled":true}"#.parse::<Value>()?;
-    client
-        .update(DIGITAL_OUTPUT_PATH, payload)
-        .response()
-        .await?;
+    client.update(DIGITAL_OUTPUT_PATH, payload).await?;
 
     let devices_path = format!("{DIGITAL_OUTPUT_PATH}/devices");
-    let devices = client.read(&devices_path).response().await?.payload;
+    let devices = client.read(&devices_path).await?.payload;
     if devices.pointer("/_embedded").is_none() {
         println!("\nAdding device to Digital Output...");
         let available = client
             .read(&format!("{DIGITAL_OUTPUT_PATH}/availableDevices"))
-            .response()
             .await?
             .payload;
         let device = available
             .pointer("/devices/0")
             .ok_or("no available digital output device")?;
-        client
-            .create(&devices_path, device.clone())
-            .response()
-            .await?;
+        client.create(&devices_path, device.clone()).await?;
     }
 
     let mut payload = Value::object();
     payload.set(DIO_TRIGGER_EVENT_PATH, DIO_TRIGGER_SOFTWARE)?;
     println!("Setting digital output trigger event to Software...");
-    client
-        .update(DIGITAL_OUTPUT_PORT_PATH, payload)
-        .response()
-        .await?;
+    client.update(DIGITAL_OUTPUT_PORT_PATH, payload).await?;
     let event = common::read_at(client, DIGITAL_OUTPUT_PORT_PATH, DIO_TRIGGER_EVENT_PATH).await?;
     let name = event
         .as_i64()
@@ -130,27 +119,15 @@ async fn configure_digital_output(client: &Client) -> common::Result {
     // target：定时脉冲的时间（µs）或编码器位置（mm）；value：true 为高电平。
     println!("\nTriggering single non-scheduled pulse...");
     let payload = r#"{"parameter":{"target":0,"value":true}}"#.parse::<Value>()?;
-    report(client.call(&trigger_path, payload).response().await);
+    report(client.call(&trigger_path, payload).await);
 
     // signalType：0 为脉冲，1 为连续；scheduled：true 时推迟到 target 指定的时间或位置。
     println!("\nChanging configurations for a continuous scheduled pulse...");
     let payload = r#"{"parameters":{"signalType":1,"scheduled":true}}"#.parse::<Value>()?;
-    report(
-        client
-            .update(DIGITAL_OUTPUT_PORT_PATH, payload)
-            .response()
-            .await,
-    );
+    report(client.update(DIGITAL_OUTPUT_PORT_PATH, payload).await);
 
     println!("Triggering continuous scheduled pulse...");
     let payload = r#"{"parameter":{"target":0}}"#.parse::<Value>()?;
-    report(client.call(&trigger_path, payload).response().await);
+    report(client.call(&trigger_path, payload).await);
     Ok(())
-}
-
-/// 打印失败步骤的错误，不中止示例。
-fn report<T>(result: gopxl::Result<T>) {
-    if let Err(error) = result {
-        eprintln!("Error: {error}");
-    }
 }

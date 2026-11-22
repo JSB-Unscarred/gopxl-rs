@@ -19,10 +19,7 @@ async fn main() -> common::Result {
 
     let payload = r#"{"name":"SDK_alignment_sample"}"#.parse::<Value>()?;
     println!("Saving job as {}...", payload["name"]);
-    client
-        .call("/jobs/commands/save", payload)
-        .response()
-        .await?;
+    client.call("/jobs/commands/save", payload).await?;
 
     println!("Clearing alignment...");
     client
@@ -30,14 +27,12 @@ async fn main() -> common::Result {
             &format!("{SCANNER_PATH}/commands/clearAlign"),
             Value::object(),
         )
-        .response()
         .await?;
 
     println!("Executing alignment...");
     client
         .call(&format!("{SCANNER_PATH}/commands/align"), Value::object())
         .timeout(common::EXTENDED_TIMEOUT)
-        .response()
         .await?;
 
     // align 的应答可能在对准完成之前返回（协议手册），所以每秒读一次 alignState，直到状态离开“对准中”。
@@ -64,7 +59,6 @@ async fn main() -> common::Result {
     // 传感器的对准变换。
     let calibration = client
         .read(&format!("{SENSOR_PATH}/transform"))
-        .response()
         .await?
         .payload;
     println!("Alignment transform: {{");
@@ -79,7 +73,6 @@ async fn main() -> common::Result {
     // 扫描器的变换：编码器分辨率与速度。
     let transform = client
         .read(&format!("{SCANNER_PATH}/transform"))
-        .response()
         .await?
         .payload;
     println!("Encoder resolution: {}", transform["encoderResolution"]);

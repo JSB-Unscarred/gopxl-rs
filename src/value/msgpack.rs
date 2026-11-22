@@ -129,7 +129,8 @@ fn write_negative(out: &mut Vec<u8>, v: i64) {
     }
 }
 
-fn write_str(out: &mut Vec<u8>, v: &str) -> Result<(), EncodeError> {
+/// 写出一个字符串（长度头与 UTF-8 字节）。
+pub(crate) fn write_str(out: &mut Vec<u8>, v: &str) -> Result<(), EncodeError> {
     write_len(out, &STR, v.len())?;
     out.extend_from_slice(v.as_bytes());
     Ok(())

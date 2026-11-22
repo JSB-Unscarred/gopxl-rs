@@ -1,14 +1,14 @@
 //! 主控制连接：[`Connection`] 拥有连接，[`Client`] 发请求，[`Transaction`] 等应答。
 //!
-//! 线上的请求不带 id，响应按发送顺序配对：[`ControlCore`] 维护挂起请求的等待队列，每个响应交给队首。
+//! 线上的请求不带 id，响应按发送顺序配对：[`Pending`] 维护挂起请求的等待队列，每个响应交给队首。
 //!
 //! 一条连接一个读任务，请求在调用方的任务上写出：
-//! - 调用方持写锁，先在等待队列登记（[`ControlCore::register`]）再写出整帧，等待队列的顺序因此等于线上顺序；
+//! - 调用方持写锁，先在等待队列登记（[`Pending::register`]）再写出整帧，等待队列的顺序因此等于线上顺序；
 //!   写出失败或超时（10 s）时可能只写出了半帧，立即断开连接；
-//! - 读任务无超时地读帧、解码，再取分派锁（保护等待队列与订阅表）交给 `ControlCore`，通知放进订阅队列；
-//! - 锁的顺序固定为写锁（tokio `Mutex`，跨 await 持有）→ 分派锁（std `Mutex`，不跨 await）。读任务只取分派锁，
-//!   所以服务端暂停读取、调用方的写出被阻塞时，读任务仍在读；若读任务也等写锁，客户端与服务端会同时卡在写出上、
-//!   谁都不读。读任务也从不等待消费者（订阅队列满了丢最老的），读得慢的客户端由服务端的 10 s 写超时断开。
+//! - 读任务无超时地读帧、解码，再取分派锁（保护等待队列与订阅表）：响应交给等待队列，通知放进订阅队列；
+//! - 两把锁的类型与顺序见 [`docs::architecture`](crate::docs::architecture)。读任务只取分派锁，所以服务端暂停
+//!   读取、调用方的写出被阻塞时，读任务仍在读；若读任务也等写锁，客户端与服务端会同时卡在写出上、谁都不读。
+//!   读任务也从不等待消费者（订阅队列满了丢最老的），读得慢的客户端由服务端的 10 s 写超时断开。
 //!
 //! 断开连接（[`Shared::teardown`]）只执行一次：记下原因、shutdown 并中止读任务、所有挂起的请求以同一个原因失败、
 //! 关闭订阅队列。读错误、EOF、坏帧、写失败与 `Connection` 的 Drop 都走这里；之后 [`Client::is_connected`] 为假，
@@ -16,19 +16,21 @@
 
 use std::convert::Infallible;
 use std::fmt;
+use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
 
 use super::subscription::{self, SubQueue};
-use super::{ControlCore, HEADER_LEN, Inbound, Method, ReplyRx, Request, Response};
+use super::{HEADER_LEN, Inbound, Method, Pending, ReplyRx, Request, Response};
 use crate::error::{self, DisconnectReason, Error, Result};
 use crate::frame::FrameReader;
-use crate::net::{self, Link, MAX_FRAME, lock};
+use crate::net::{self, Link, MAX_FRAME};
 use crate::value::Value;
 
 /// 建立控制连接的超时。
@@ -49,8 +51,7 @@ pub struct Connection {
 impl Connection {
     /// 连接 `addr`（超时 1 s），在当前 tokio 运行时上启动读任务。
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
-        let stream = net::connect(addr, CONNECT_TIMEOUT).await?;
-        let link = Link::new(&stream).map_err(|source| Error::Connect { addr, source })?;
+        let (stream, link) = Link::connect(addr, CONNECT_TIMEOUT).await?;
         let (reader, writer) = stream.into_split();
         let shared = Arc::new(Shared {
             addr,
@@ -91,25 +92,29 @@ pub struct Client {
     pub(super) shared: Arc<Shared>,
 }
 
-/// 连接的共享状态，由 `Client`（经 `Arc`）与读任务共同持有。
+/// 连接的共享状态，由 `Client`（经 `Arc`）与读任务共同持有；两把锁的分工与顺序见模块文档。
 pub(super) struct Shared {
     addr: SocketAddr,
     pub(super) link: Link,
-    /// 写锁，锁内是 socket 的写半边：整帧写出期间持有，保证帧不交错、等待队列的顺序等于线上顺序；订阅的登记与
-    /// 注销也在它里面。读任务持有读半边，不取这把锁。
+    /// 写锁，锁内是 socket 的写半边。
     pub(super) writer: tokio::sync::Mutex<OwnedWriteHalf>,
-    /// 分派锁：读任务处理每一帧时持有。
+    /// 分派锁。
     pub(super) dispatch: Mutex<Dispatch>,
     /// 经这条连接发出的变更请求数，见 [`Client::write_count`]。
     writes: AtomicU64,
 }
 
-/// 分派锁保护的状态：读任务按帧更新等待队列，并把通知投给订阅队列。
+/// 分派锁保护的状态。
 #[derive(Default)]
 pub(super) struct Dispatch {
-    core: ControlCore,
+    pending: Pending,
     /// 本地订阅的队列；`Subscription` 拥有队列，这里只持 `Weak`，注销时自行移除。
     pub(super) subs: Vec<Weak<SubQueue>>,
+}
+
+/// 取锁并忽略中毒：临界区内不调用用户代码、不跨 await，也不做会 panic 的操作，数据不会处于半更新状态。
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Shared {
@@ -125,8 +130,13 @@ impl Shared {
                 .ok_or(DisconnectReason::Eof)?;
             let inbound = Inbound::decode(frame)?;
             let mut dispatch = lock(&self.dispatch);
-            if let Some(notification) = dispatch.core.on_inbound(inbound) {
-                subscription::deliver(&dispatch.subs, notification);
+            match inbound {
+                Inbound::Response(response) => dispatch.pending.complete(response),
+                Inbound::Notification(notification) => {
+                    subscription::deliver(&dispatch.subs, notification);
+                }
+                // 主连接不开流；未知的 `type` 不占用任何请求的应答。
+                Inbound::Stream(_) | Inbound::Other => {}
             }
         }
     }
@@ -138,7 +148,7 @@ impl Shared {
             return;
         };
         let mut dispatch = lock(&self.dispatch);
-        dispatch.core.fail_all(reason);
+        dispatch.pending.fail_all(reason);
         subscription::close_all(&dispatch.subs);
     }
 
@@ -152,20 +162,21 @@ impl Shared {
         }
     }
 
-    /// 登记并写出一帧；`writer` 是写锁里的写半边，调用方持锁。
+    /// 编码、登记并写出 `request`；`writer` 是写锁里的写半边，调用方持锁。编码失败时尚未写出任何字节，连接不受
+    /// 影响。
     pub(super) async fn write(
         &self,
         writer: &mut OwnedWriteHalf,
         request: &Request,
-        frame: &[u8],
     ) -> Result<ReplyRx> {
+        let frame = encode(request)?;
         if let Some(reason) = self.link.reason() {
             return Err(Error::Disconnected(Arc::clone(reason)));
         }
-        let reply = lock(&self.dispatch).core.register();
+        let reply = lock(&self.dispatch).pending.register();
         // 在写锁内计数，见 `Client::write_count`。
         self.count_write(request.method);
-        if let Err(error) = net::write_all(writer, frame).await {
+        if let Err(error) = net::write_all(writer, &frame).await {
             self.teardown(DisconnectReason::Write(error));
             return Err(Error::Disconnected(self.link.disconnected()));
         }
@@ -173,17 +184,15 @@ impl Shared {
     }
 }
 
-/// 把请求编码为整帧；超过 4 GiB 时报 `InvalidArgument`，此时尚未写出任何字节，连接不受影响。
+/// 把请求编码为整帧；超过 4 GiB 时报 `InvalidArgument`。
 pub(super) fn encode(request: &Request) -> Result<Vec<u8>> {
-    let mut frame = Vec::new();
-    request.encode(&mut frame).map_err(|_| {
+    request.encode().map_err(|_| {
         Error::InvalidArgument(format!(
             "{} {} exceeds 4 GiB",
             request.method.as_str(),
             request.path
         ))
-    })?;
-    Ok(frame)
+    })
 }
 
 /// 等待应答：`status` 不是 OK 时为 `Err(Request)`；超时为 `Err(Timeout)`，请求在等待队列里的位置保留，迟到的
@@ -207,7 +216,7 @@ pub(super) async fn await_reply(
 }
 
 impl Client {
-    /// 任意请求的事务，[`Transaction::response`] 时才写出；`listSub`、`clearSub`、`listStream` 也经它发送。
+    /// 任意请求的事务，`.await` 时才写出；`listSub`、`clearSub`、`listStream` 也经它发送。
     pub fn send(&self, request: Request) -> Transaction {
         Transaction {
             client: self.clone(),
@@ -243,12 +252,8 @@ impl Client {
 
     /// 写出 `request`，不等应答（迟到的应答到达时被丢弃），退订用。
     pub(super) async fn fire(&self, request: &Request) -> Result<()> {
-        let frame = encode(request)?;
         let mut writer = self.shared.writer.lock().await;
-        self.shared
-            .write(&mut writer, request, &frame)
-            .await
-            .map(drop)
+        self.shared.write(&mut writer, request).await.map(drop)
     }
 
     /// 服务端地址。
@@ -279,8 +284,12 @@ impl fmt::Debug for Client {
     }
 }
 
-/// 一个待发送的请求及其超时：[`response`](Self::response) 写出请求并等待应答，丢弃则什么也不发。
-#[must_use = "the request is only sent when response() is awaited"]
+/// 一个待发送的请求及其超时：`.await` 写出请求并等待应答，丢弃则什么也不发。
+///
+/// `status` 不是 OK 时得到 `Err(Request)`；超时得到 `Err(Timeout)`，迟到的应答被丢弃，连接照常可用。`stream` 与
+/// `cancelStream` 报 `InvalidArgument`：流用 [`Client::open_stream`] 在自己的连接上开，原因见
+/// [`StreamHandle`](crate::control::StreamHandle)。
+#[must_use = "the request is only sent when the transaction is awaited"]
 #[derive(Debug)]
 pub struct Transaction {
     client: Client,
@@ -289,33 +298,35 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// 替换默认的 3 s 超时。
+    /// 替换默认的 3 s 超时。超时只覆盖等待应答，从写出之后开始计。
     pub fn timeout(self, timeout: Duration) -> Self {
         Self { timeout, ..self }
     }
+}
 
-    /// 写出请求并等待应答。超时只覆盖等待应答，从写出之后开始计。
-    ///
-    /// `status` 不是 OK 时返回 `Err(Request)`；超时返回 `Err(Timeout)`，迟到的应答被丢弃，连接照常可用。`stream`
-    /// 与 `cancelStream` 报 `InvalidArgument`：流用 [`Client::open_stream`] 在自己的连接上开，原因见
-    /// [`StreamHandle`](crate::control::StreamHandle)。
-    pub async fn response(self) -> Result<Response> {
+/// `transaction.await` 写出请求并等待应答。`async` 块的类型无法命名，所以装箱，每个请求一次分配。
+impl IntoFuture for Transaction {
+    type Output = Result<Response>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
         let Self {
             client,
             request,
             timeout,
         } = self;
-        if matches!(request.method, Method::Stream | Method::CancelStream) {
-            return Err(Error::InvalidArgument(format!(
-                "{} is not allowed on the main connection, use open_stream",
-                request.method.as_str()
-            )));
-        }
-        let frame = encode(&request)?;
-        let reply = {
-            let mut writer = client.shared.writer.lock().await;
-            client.shared.write(&mut writer, &request, &frame).await?
-        };
-        await_reply(reply, timeout, request.method, request.path).await
+        Box::pin(async move {
+            if matches!(request.method, Method::Stream | Method::CancelStream) {
+                return Err(Error::InvalidArgument(format!(
+                    "{} is not allowed on the main connection, use open_stream",
+                    request.method.as_str()
+                )));
+            }
+            let reply = {
+                let mut writer = client.shared.writer.lock().await;
+                client.shared.write(&mut writer, &request).await?
+            };
+            await_reply(reply, timeout, request.method, request.path).await
+        })
     }
 }

@@ -20,7 +20,7 @@
 //! 错误路径上也会带帧发出错误响应，它照常交给对应的请求。未知的 `type`（如 `debug`）得到 [`Inbound::Other`]，
 //! 由调用方忽略，不占用任何请求的应答。
 //!
-//! 连接层只调用不做 I/O 的部分：主连接上按发送顺序配对请求与响应的状态机（crate 内部），以及按服务端规则判断
+//! 不做 I/O 的部分另有两处：主连接上按发送顺序配对请求与响应的等待队列（crate 内部），以及按服务端规则判断
 //! 通知投递的 [`SubscriptionExpr`]。
 
 #![deny(
@@ -31,25 +31,25 @@
 )]
 
 mod client;
-mod state;
+mod expr;
+mod pending;
 mod status;
 mod stream;
-mod sub;
 mod subscription;
 mod transfer;
 mod url;
 
 pub use client::{Client, Connection, Transaction};
-use state::{ControlCore, Reply, ReplyRx};
+pub use expr::{SubscriptionExpr, SubscriptionExprError};
+use pending::{Pending, Reply, ReplyRx};
 pub use status::Status;
 pub use stream::StreamHandle;
-pub use sub::{SubExprError, SubscriptionExpr};
 pub use subscription::{Notice, Subscription};
 pub use url::{url_decode, url_encode};
 
 use bytes::{Buf, Bytes};
 
-use crate::value::msgpack::{self, DecodeError, EncodeError};
+use crate::value::msgpack::{self, EncodeError};
 use crate::value::{Map, Value};
 
 /// 控制通道的默认端口。
@@ -149,34 +149,28 @@ impl Request {
         }
     }
 
-    /// 把整帧（carrier 头与消息体）追加到 `out`。消息体是 `{args, method, path, payload}`（`Map` 按键排序；
-    /// 克隆 `Bin` 只增加引用计数）。`Length` 超过 `u32::MAX` 时返回 `EncodeError` 并把 `out` 恢复到原长度，
-    /// 截断的长度字段不会留在 `out` 里使字节流错位。
-    pub fn encode(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
-        let body = Value::Map(Map::from([
-            ("args".to_owned(), self.args.clone()),
-            ("method".to_owned(), Value::from(self.method.as_str())),
-            ("path".to_owned(), Value::from(self.path.as_str())),
-            ("payload".to_owned(), self.payload.clone()),
-        ]));
-        let start = out.len();
-        let header = start..start + REQUEST_HEADER_LEN as usize;
+    /// 编码为整帧（carrier 头与消息体）。消息体是四个键的对象 `{args, method, path, payload}`，键按字节序，
+    /// 与 [`msgpack::encode`] 对 [`Map`] 的输出相同。`Length` 超过 `u32::MAX` 时返回 `EncodeError`。
+    pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         // 帧头占位，消息体写完后回填。
-        out.extend_from_slice(&[0; REQUEST_HEADER_LEN as usize]);
-        let len = msgpack::encode(&body, out)
-            .and_then(|()| u32::try_from(out.len() - start).map_err(|_| EncodeError));
-        match len {
-            Ok(len) => {
-                let n = len - REQUEST_HEADER_LEN;
-                let bytes = len.to_le_bytes().into_iter().chain(MSGPACK.to_le_bytes());
-                out.splice(header, bytes.chain(n.to_le_bytes()));
-                Ok(())
-            }
-            Err(e) => {
-                out.truncate(start);
-                Err(e)
-            }
-        }
+        let mut frame = vec![0; REQUEST_HEADER_LEN as usize];
+        frame.push(0x84);
+        msgpack::write_str(&mut frame, "args")?;
+        msgpack::encode(&self.args, &mut frame)?;
+        msgpack::write_str(&mut frame, "method")?;
+        msgpack::write_str(&mut frame, self.method.as_str())?;
+        msgpack::write_str(&mut frame, "path")?;
+        msgpack::write_str(&mut frame, &self.path)?;
+        msgpack::write_str(&mut frame, "payload")?;
+        msgpack::encode(&self.payload, &mut frame)?;
+        let len = u32::try_from(frame.len()).map_err(|_| EncodeError)?;
+        let header = len
+            .to_le_bytes()
+            .into_iter()
+            .chain(MSGPACK.to_le_bytes())
+            .chain((len - REQUEST_HEADER_LEN).to_le_bytes());
+        frame.splice(..REQUEST_HEADER_LEN as usize, header);
+        Ok(frame)
     }
 }
 
@@ -289,10 +283,10 @@ impl Inbound {
     ///
     /// 必需字段：response 的 `status`（整数且在 `i32` 内）；notification 的 `eventType`、`path`；stream 的
     /// `streamId`（整数且在 `u32` 内）、`streamStatus`、`status`、`path`。`payload` 缺失为 `Nil`。
-    pub fn decode(frame: Bytes) -> Result<Self, InboundError> {
-        let body = carrier_body(frame).ok_or(InboundError::Header)?;
+    pub fn decode(frame: Bytes) -> Result<Self, DecodeError> {
+        let body = carrier_body(frame).ok_or(DecodeError::Header)?;
         let Value::Map(mut msg) = msgpack::decode(&body)? else {
-            return Err(InboundError::Field("type"));
+            return Err(DecodeError::Field("type"));
         };
         let ty = take_str(&mut msg, "type")?;
         let payload = msg.remove("payload").unwrap_or_default();
@@ -302,7 +296,7 @@ impl Inbound {
                 path: match msg.remove("path") {
                     None => String::new(),
                     Some(Value::Str(path)) => path,
-                    Some(_) => return Err(InboundError::Field("path")),
+                    Some(_) => return Err(DecodeError::Field("path")),
                 },
                 payload,
             }),
@@ -326,13 +320,13 @@ impl Inbound {
 /// [`Inbound::decode`] 的错误：坏帧，字节流已不可信，连接应当关闭。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum InboundError {
+pub enum DecodeError {
     /// 帧短于 [`HEADER_LEN`]、`Length` 不等于帧长、类型不是 0xB000，或 `DataLength` 超出帧。
     #[error("malformed control carrier header")]
     Header,
     /// 消息体不是一条合法的 MessagePack 文档。
     #[error(transparent)]
-    Body(#[from] DecodeError),
+    Body(#[from] msgpack::DecodeError),
     /// 必需字段缺失或类型错误；消息体顶层不是对象时报 `"type"`。
     #[error("control message field {0:?} is missing or has the wrong type")]
     Field(&'static str),
@@ -354,18 +348,18 @@ fn carrier_body(mut frame: Bytes) -> Option<Bytes> {
 }
 
 /// 取出字符串字段；缺失或不是字符串时报 `Field(key)`。
-fn take_str(msg: &mut Map, key: &'static str) -> Result<String, InboundError> {
+fn take_str(msg: &mut Map, key: &'static str) -> Result<String, DecodeError> {
     match msg.remove(key) {
         Some(Value::Str(text)) => Ok(text),
-        _ => Err(InboundError::Field(key)),
+        _ => Err(DecodeError::Field(key)),
     }
 }
 
 /// 读取整数字段（任意 marker 宽度）；缺失、不是整数（包括布尔与浮点数）或超出 `T` 时报 `Field(key)`：
 /// 服务端从不发出这些值，按坏帧处理。
-fn get_int<T: TryFrom<i64>>(msg: &Map, key: &'static str) -> Result<T, InboundError> {
+fn get_int<T: TryFrom<i64>>(msg: &Map, key: &'static str) -> Result<T, DecodeError> {
     msg.get(key)
         .and_then(Value::as_i64)
         .and_then(|v| T::try_from(v).ok())
-        .ok_or(InboundError::Field(key))
+        .ok_or(DecodeError::Field(key))
 }

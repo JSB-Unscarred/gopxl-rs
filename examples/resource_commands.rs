@@ -34,7 +34,7 @@ async fn main() -> common::Result {
     let mut save = Value::object();
     save.set("name", DEMO_JOB)?;
     println!("Saving job as \"{DEMO_JOB}\"...");
-    jobs.command("save", save).response().await?;
+    jobs.command("save", save).await?;
     println!("Job saved.");
 
     println!("\n=== Rename Job ===");
@@ -42,7 +42,7 @@ async fn main() -> common::Result {
     rename.set("sourceName", DEMO_JOB)?;
     rename.set("destName", RENAMED_JOB)?;
     println!("Renaming job...");
-    match jobs.command("rename", rename).response().await {
+    match jobs.command("rename", rename).await {
         Ok(_) => println!("Job renamed to \"{RENAMED_JOB}\"."),
         Err(e) => {
             eprintln!("Rename failed: {e}");
@@ -62,10 +62,7 @@ async fn main() -> common::Result {
 
     println!("\n=== Clear Alignment ===");
     println!("Clearing alignment...");
-    scanner
-        .command("clearAlign", Value::object())
-        .response()
-        .await?;
+    scanner.command("clearAlign", Value::object()).await?;
     println!("Alignment cleared.");
 
     println!("\n=== Run Alignment ===");
@@ -94,7 +91,6 @@ async fn align(system: &System, scanner: &Resource) -> common::Result {
     scanner
         .command("align", Value::object())
         .timeout(common::EXTENDED_TIMEOUT)
-        .response()
         .await?;
 
     // align 的应答可能早于对准完成。轮询期间本连接不发变更请求、缓存不会自动过期，所以每次先丢弃缓存再读。

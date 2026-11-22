@@ -34,12 +34,12 @@ async fn main() -> common::Result {
 
     let save = r#"{"name":"SDK-demo"}"#.parse::<Value>()?;
     println!("Saving current job as {}...", save["name"]);
-    client.call(SAVE_JOB_PATH, save).response().await?;
+    client.call(SAVE_JOB_PATH, save).await?;
 
     let rename = r#"{"sourceName":"SDK-demo","destName":"SDK-demo-job"}"#.parse::<Value>()?;
     println!("Renaming job to {}...", rename["destName"]);
     // 改名失败（例如目标已存在）只报告，继续下载已有的同名作业。
-    if let Err(e) = client.call(RENAME_JOB_PATH, rename).response().await {
+    if let Err(e) = client.call(RENAME_JOB_PATH, rename).await {
         eprintln!("Error: {e}");
     }
 
@@ -66,7 +66,7 @@ async fn main() -> common::Result {
     client.transfer(create, UPLOAD_TIMEOUT).await?;
 
     let load = r#"{"name":"SDK-local-job-demo"}"#.parse::<Value>()?;
-    client.call(LOAD_JOB_PATH, load).response().await?;
+    client.call(LOAD_JOB_PATH, load).await?;
     let jobs = read_expanded(client, JOBS_PATH).await?;
     println!("Loaded job: {}", common::text(&jobs["loadedJob"]));
     Ok(())
@@ -90,5 +90,5 @@ async fn list_jobs(client: &Client) -> common::Result {
 async fn read_expanded(client: &Client, path: &str) -> common::Result<Value> {
     let mut request = Request::new(Method::Read, path);
     request.args.set("expandLevel", 1)?;
-    Ok(client.send(request).response().await?.payload)
+    Ok(client.send(request).await?.payload)
 }

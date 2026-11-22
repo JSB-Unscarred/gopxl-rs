@@ -12,7 +12,8 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep_until};
 
-use super::{Instance, PORT, classic, encode_discover, parse_announce};
+use super::classic::{self, Reply};
+use super::{Instance, PORT, encode_discover, parse_announce};
 
 /// Discover（与经典协议的 `GetIP`）的发送时刻，从调用开始计。
 const RESEND_AT: [Duration; 3] = [
@@ -35,7 +36,7 @@ pub async fn discover_with_classic(timeout: Duration) -> io::Result<Vec<Instance
 }
 
 /// 两个入口共用的发现流程；`classic` 决定是否同时发经典协议的命令。两个接收 socket 与重发、截止时间一起
-/// `select!`，谁先就绪处理谁。
+/// `select!`，谁先就绪处理谁。经典实例之间按序列号去重，与 GoPxL 实例之间不去重。
 async fn discover_all(timeout: Duration, classic: bool) -> io::Result<Vec<Instance>> {
     let start = Instant::now();
     let deadline = start + timeout;
@@ -46,8 +47,8 @@ async fn discover_all(timeout: Duration, classic: bool) -> io::Result<Vec<Instan
         None
     };
     let senders = senders()?;
-    let mut instances = Vec::new();
-    let mut classics = Vec::new();
+    let mut instances: Vec<Instance> = Vec::new();
+    let mut classics: Vec<Instance> = Vec::new();
     let mut buf = [0; 2048];
     let mut legacy_buf = [0; 2048];
     let mut resends = RESEND_AT.iter().peekable();
@@ -55,47 +56,72 @@ async fn discover_all(timeout: Duration, classic: bool) -> io::Result<Vec<Instan
         let resend_at = resends.peek().map(|&&at| start + at);
         tokio::select! {
             () = sleep_until(deadline) => break,
-            () = async {
-                match resend_at {
-                    Some(at) => sleep_until(at).await,
-                    None => pending().await,
-                }
-            } => {
+            () = sleep_until_some(resend_at) => {
                 resends.next();
                 broadcast(&senders, &encode_discover(), PORT).await;
                 if classic {
                     broadcast(&senders, &classic::encode_get_ip(), classic::PORT).await;
                 }
             }
-            // 接收错误（例如别的程序发来超过缓冲区的数据报、Windows 上的 ICMP 重置）只丢掉这一条。
-            received = gopxl.recv(&mut buf) => {
+            datagram = recv(Some(&gopxl), &mut buf) => {
                 // 其他客户端的 Discover（包括自己的回环）与坏报文直接跳过。
-                if let Ok(found) = received.and_then(|n| parse_announce(buf.get(..n).unwrap_or_default()).map_err(io::Error::other)) {
-                    let duplicate = instances.iter().any(|i: &Instance| {
+                if let Ok(found) = parse_announce(datagram) {
+                    let same = |i: &Instance| {
                         i.address == found.address && i.web_port == found.web_port
-                    });
-                    if !duplicate {
+                    };
+                    if !instances.iter().any(same) {
                         instances.push(found);
                     }
                 }
             }
-            received = async {
-                match &legacy {
-                    Some(socket) => socket.recv(&mut legacy_buf).await,
-                    None => pending().await,
-                }
-            } => {
-                if let Ok(n) = received {
-                    let datagram = legacy_buf.get(..n).unwrap_or_default();
-                    if let Ok(Some(serial)) = classic::handle_reply(datagram, &mut classics) {
-                        broadcast(&senders, &classic::encode_get_info(serial), classic::PORT).await;
+            datagram = recv(legacy.as_ref(), &mut legacy_buf) => {
+                match classic::parse_reply(datagram) {
+                    Ok(Reply::Ip { serial, instance }) if find(&mut classics, serial).is_none() => {
+                        classics.push(instance);
+                        let get_info = classic::encode_get_info(serial);
+                        broadcast(&senders, &get_info, classic::PORT).await;
                     }
+                    Ok(Reply::Info { serial, app_version, control_port, gdp_port, web_port }) => {
+                        if let Some(instance) = find(&mut classics, serial) {
+                            instance.app_version = app_version;
+                            instance.control_port = control_port;
+                            instance.gdp_port = gdp_port;
+                            instance.web_port = web_port;
+                        }
+                    }
+                    // 已知序列号的 `GetIP` 回复、客户端的命令与坏报文。
+                    _ => {}
                 }
             }
         }
     }
     instances.append(&mut classics);
     Ok(instances)
+}
+
+/// 序列号为 `serial` 的经典实例。
+fn find(classics: &mut [Instance], serial: u32) -> Option<&mut Instance> {
+    classics
+        .iter_mut()
+        .find(|instance| instance.serial_number == Some(serial))
+}
+
+/// 等到 `at`；`None` 时永不就绪。
+async fn sleep_until_some(at: Option<Instant>) {
+    match at {
+        Some(at) => sleep_until(at).await,
+        None => pending().await,
+    }
+}
+
+/// 收一个数据报；`socket` 为 `None` 时永不就绪。接收错误（例如别的程序发来超过缓冲区的数据报、Windows 上的
+/// ICMP 重置）只丢掉这一条：返回空切片，解析随之失败。
+async fn recv<'a>(socket: Option<&UdpSocket>, buf: &'a mut [u8]) -> &'a [u8] {
+    let Some(socket) = socket else {
+        return pending().await;
+    };
+    let n = socket.recv(buf).await.unwrap_or(0);
+    buf.get(..n).unwrap_or_default()
 }
 
 /// 绑定 `0.0.0.0:port` 的接收 socket。命令与回复都广播到这个端口；只收不发，不需要 `SO_BROADCAST`。

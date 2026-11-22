@@ -82,7 +82,7 @@ fn print_instance(number: usize, instance: &Instance) {
 /// 打印实例可见、且在它的扫描引擎下有资源路径的传感器。网关、掩码与 DHCP 取自实例自身的第一块网卡。
 async fn print_sensors(system: &System) -> common::Result {
     let client = system.client();
-    let visible = client.read(VISIBLE_SENSORS_PATH).response().await?.payload;
+    let visible = client.read(VISIBLE_SENSORS_PATH).await?.payload;
     let sensors = visible["sensors"].as_array().unwrap_or_default();
     if sensors.is_empty() {
         return Err(
@@ -91,11 +91,7 @@ async fn print_sensors(system: &System) -> common::Result {
     }
 
     // 网卡配置属于本实例，与传感器无关，读一次。
-    let ip_config = client
-        .read(common::IP_CONFIG_PATH)
-        .response()
-        .await?
-        .payload;
+    let ip_config = client.read(common::IP_CONFIG_PATH).await?.payload;
     let interface = &ip_config["interfaces"][0];
     let mut count = 0;
     for sensor in sensors {

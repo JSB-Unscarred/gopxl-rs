@@ -15,12 +15,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use tokio::sync::Notify;
-use tokio::time::timeout;
 
-use super::client::{Client, Shared, await_reply, encode};
+use super::client::{Client, Shared, await_reply, lock};
 use super::{Method, Notification, Request, SubscriptionExpr};
 use crate::error::{Error, Result};
-use crate::net::lock;
 
 /// 每个订阅队列的容量。通知很小（只有 `/system`、`/replay` 的通知带载荷），只按条数设上限。
 const CAPACITY: usize = 1024;
@@ -57,11 +55,9 @@ pub(super) struct SubQueue {
     ready: Notify,
 }
 
-/// [`SubQueue::pop`] 取到的项；`pop` 返回 `None` 表示队列为空。
-enum Pop {
-    Notice(Notice),
-    Closed,
-}
+/// [`SubQueue::pop`] 的错误：连接已断开，队列已关闭。
+#[derive(Debug)]
+struct Closed;
 
 #[derive(Debug, Default)]
 struct Queue {
@@ -79,7 +75,6 @@ impl Client {
         let expr =
             SubscriptionExpr::new(expr).map_err(|e| Error::InvalidArgument(e.to_string()))?;
         let request = Request::new(Method::Sub, expr.text());
-        let frame = encode(&request)?;
         let queue = Arc::new(SubQueue {
             expr,
             state: Mutex::default(),
@@ -90,7 +85,7 @@ impl Client {
         let reply = {
             let mut writer = shared.writer.lock().await;
             lock(&shared.dispatch).subs.push(Arc::downgrade(&queue));
-            shared.write(&mut writer, &request, &frame).await
+            shared.write(&mut writer, &request).await
         };
         // 从这里起由 Drop 注销队列、必要时退订，包括 sub 失败或超时的情况。
         let subscription = Subscription {
@@ -103,38 +98,26 @@ impl Client {
 }
 
 impl Subscription {
-    /// 取出下一项，一直等待。连接断开后返回 `Err(Disconnected)`，未取走的通知丢弃。
+    /// 取出下一项，一直等待；要限时就套一层 `tokio::time::timeout`。连接断开后返回 `Err(Disconnected)`，未取走的
+    /// 通知丢弃。
     pub async fn recv(&self) -> Result<Notice> {
         loop {
             // 先登记等待再查队列：close 的 notify_waiters 不会漏掉这次等待。
             let notified = self.queue.ready.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            match self.queue.pop() {
-                Some(Pop::Notice(notice)) => return Ok(notice),
-                Some(Pop::Closed) => {
-                    return Err(Error::Disconnected(self.client.shared.link.disconnected()));
-                }
-                None => notified.await,
+            if let Some(notice) = self.try_recv()? {
+                return Ok(notice);
             }
+            notified.await;
         }
     }
 
-    /// 取出下一项，最多等待 `limit`；超时返回 `Ok(None)`。
-    pub async fn recv_timeout(&self, limit: Duration) -> Result<Option<Notice>> {
-        match timeout(limit, self.recv()).await {
-            Ok(result) => result.map(Some),
-            Err(_) => Ok(None),
-        }
-    }
-
-    /// 取出已到达的下一项，不等待。
+    /// 取出已到达的下一项，不等待；队列为空时为 `Ok(None)`。
     pub fn try_recv(&self) -> Result<Option<Notice>> {
-        match self.queue.pop() {
-            Some(Pop::Notice(notice)) => Ok(Some(notice)),
-            Some(Pop::Closed) => Err(Error::Disconnected(self.client.shared.link.disconnected())),
-            None => Ok(None),
-        }
+        self.queue
+            .pop()
+            .map_err(|Closed| Error::Disconnected(self.client.shared.link.disconnected()))
     }
 
     /// 注销并等 `unSub` 写出（是该表达式最后一个本地订阅时才写），不等应答，迟到的应答到达时被丢弃。注销与写出
@@ -146,8 +129,7 @@ impl Subscription {
         let Some(request) = unregister(shared, &self.queue) else {
             return Ok(());
         };
-        let frame = encode(&request)?;
-        shared.write(&mut writer, &request, &frame).await.map(drop)
+        shared.write(&mut writer, &request).await.map(drop)
     }
 }
 
@@ -212,17 +194,17 @@ impl SubQueue {
         self.ready.notify_waiters();
     }
 
-    /// 取出一项，不等待。丢弃的条数先于剩下的通知取出，消费者知道在哪里出现了缺口。
-    fn pop(&self) -> Option<Pop> {
+    /// 取出一项，不等待；队列为空时为 `Ok(None)`。丢弃的条数先于剩下的通知取出，消费者知道在哪里出现了缺口。
+    fn pop(&self) -> std::result::Result<Option<Notice>, Closed> {
         let mut queue = lock(&self.state);
         if queue.lagged > 0 {
-            Some(Pop::Notice(Notice::Lagged(mem::take(&mut queue.lagged))))
+            Ok(Some(Notice::Lagged(mem::take(&mut queue.lagged))))
         } else if let Some(notification) = queue.notices.pop_front() {
-            Some(Pop::Notice(Notice::Event(notification)))
+            Ok(Some(Notice::Event(notification)))
         } else if queue.closed {
-            Some(Pop::Closed)
+            Err(Closed)
         } else {
-            None
+            Ok(None)
         }
     }
 }
@@ -251,7 +233,7 @@ mod tests {
 
     use tokio::sync::Notify;
 
-    use super::{CAPACITY, Notice, Pop, SubQueue};
+    use super::{CAPACITY, Closed, Notice, SubQueue};
     use crate::control::{EventType, Notification, SubscriptionExpr};
 
     // 队列满了丢最老的：消费者先看到丢掉的条数，再按顺序看到剩下的通知；关闭后丢弃未取走的通知。
@@ -269,9 +251,9 @@ mod tests {
                 payload: crate::Value::Nil,
             }));
         }
-        assert!(matches!(queue.pop(), Some(Pop::Notice(Notice::Lagged(3)))));
-        assert!(matches!(queue.pop(), Some(Pop::Notice(Notice::Event(n))) if n.path == "/3"));
+        assert!(matches!(queue.pop(), Ok(Some(Notice::Lagged(3)))));
+        assert!(matches!(queue.pop(), Ok(Some(Notice::Event(n))) if n.path == "/3"));
         queue.close();
-        assert!(matches!(queue.pop(), Some(Pop::Closed)));
+        assert!(matches!(queue.pop(), Err(Closed)));
     }
 }

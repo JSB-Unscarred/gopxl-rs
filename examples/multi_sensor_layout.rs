@@ -15,7 +15,7 @@ async fn main() -> common::Result {
     common::verify_connection(&system).await?;
     let client = system.client();
 
-    let engine = client.read(common::ENGINE_PATH).response().await?.payload;
+    let engine = client.read(common::ENGINE_PATH).await?.payload;
     // `_embedded` 中只有一项时，它可能是对象而不是数组（例如 /controls/gocator 的 go:datasources）；所以缺失、
     // 空数组与空对象都按扫描器为空处理。
     let empty = match &engine["_embedded"]["go:scanner"] {
@@ -28,7 +28,6 @@ async fn main() -> common::Result {
         println!("Scanner not present, creating scanner");
         client
             .create(common::SCANNERS_PATH, Value::object())
-            .response()
             .await?;
     } else {
         println!("A Sensor Group exists.");
@@ -38,13 +37,10 @@ async fn main() -> common::Result {
     println!("Adding sensor {serial} to the sensor group...");
     let mut payload = Value::object();
     payload.set("/serialNumber", serial)?;
-    client
-        .create(common::SENSORS_PATH, payload)
-        .response()
-        .await?;
+    client.create(common::SENSORS_PATH, payload).await?;
 
     let layout_path = format!("{}/layout", common::SCANNER_PATH);
-    let mut layout = client.read(&layout_path).response().await?.payload;
+    let mut layout = client.read(&layout_path).await?.payload;
     print_layout(&layout)?;
 
     // orientation：0 正向、1 反向；row：0 上排（A）、1 下排（B）；column：列序号。
@@ -52,14 +48,14 @@ async fn main() -> common::Result {
     layout.set("/grid/sensors/1/column", 1)?;
     layout.set("/grid/sensors/1/orientation", 0)?;
     println!("Updating sensor layout...");
-    client.update(&layout_path, layout).response().await?;
+    client.update(&layout_path, layout).await?;
 
-    print_layout(&client.read(&layout_path).response().await?.payload)?;
+    print_layout(&client.read(&layout_path).await?.payload)?;
 
     // 第二台传感器加入后的资源。
     let sensor_1 = format!("{}/sensor-1", common::SENSORS_PATH);
     println!("Removing {sensor_1} from sensor group...");
-    client.delete(&sensor_1).response().await?;
+    client.delete(&sensor_1).await?;
     Ok(())
 }
 

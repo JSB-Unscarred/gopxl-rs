@@ -2,8 +2,8 @@
 //!
 //! 每个示例以 `mod common;` 引入；设备地址取自环境变量 `GOPXL_IP`（`IP` 或 `IP:端口`），未设置时先发现。
 //! Accelerated 传感器由另一台 PC 上的 GoPxL 控制，这时要连接控制方的地址（示例在控制方 PC 上运行时通常是
-//! `127.0.0.1`）。换引擎（例如共焦线的 `LMIConfocalLineProfiler`）时改这里的 ID 常量与写死了引擎 ID 的各个路径常量，示例的其他
-//! 路径与数据源都由这些常量拼出。
+//! `127.0.0.1`）。换引擎（例如共焦线的 `LMIConfocalLineProfiler`）时只改这里的 ID，路径常量与示例的其他路径、
+//! 数据源都由它拼出。
 
 #![allow(dead_code, reason = "每个示例只用到其中一部分")]
 
@@ -19,24 +19,48 @@ use gopxl::{RunState, System, Value, control};
 /// 示例的结果类型：`main` 返回 `Err` 时打印错误并以失败退出。
 pub type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// 引擎 ID：激光线轮廓引擎。
-pub const ENGINE_ID: &str = "LMILaserLineProfiler";
+/// 引擎 ID：激光线轮廓引擎。ID 写成宏，下面的路径常量才能用 `concat!` 由它拼出。
+macro_rules! engine_id {
+    () => {
+        "LMILaserLineProfiler"
+    };
+}
 /// 扫描器（传感器组）ID。
-pub const SCANNER_ID: &str = "scanner-0";
+macro_rules! scanner_id {
+    () => {
+        "scanner-0"
+    };
+}
 /// 传感器 ID。
-pub const SENSOR_ID: &str = "sensor-0";
+macro_rules! sensor_id {
+    () => {
+        "sensor-0"
+    };
+}
+/// 示例使用的扫描器的资源路径。
+macro_rules! scanner_path {
+    () => {
+        concat!("/scan/engines/", engine_id!(), "/scanners/", scanner_id!())
+    };
+}
+
+/// 引擎 ID。
+pub const ENGINE_ID: &str = engine_id!();
+/// 扫描器 ID。
+pub const SCANNER_ID: &str = scanner_id!();
+/// 传感器 ID。
+pub const SENSOR_ID: &str = sensor_id!();
 
 /// 引擎的资源路径。
-pub const ENGINE_PATH: &str = "/scan/engines/LMILaserLineProfiler";
+pub const ENGINE_PATH: &str = concat!("/scan/engines/", engine_id!());
 /// 扫描器集合。
-pub const SCANNERS_PATH: &str = "/scan/engines/LMILaserLineProfiler/scanners";
+pub const SCANNERS_PATH: &str = concat!("/scan/engines/", engine_id!(), "/scanners");
 /// 示例使用的扫描器。
-pub const SCANNER_PATH: &str = "/scan/engines/LMILaserLineProfiler/scanners/scanner-0";
+pub const SCANNER_PATH: &str = scanner_path!();
 /// 扫描器下的传感器集合。
-pub const SENSORS_PATH: &str = "/scan/engines/LMILaserLineProfiler/scanners/scanner-0/sensors";
+pub const SENSORS_PATH: &str = concat!(scanner_path!(), "/sensors");
 /// 示例使用的传感器。
-pub const SENSOR_PATH: &str =
-    "/scan/engines/LMILaserLineProfiler/scanners/scanner-0/sensors/sensor-0";
+pub const SENSOR_PATH: &str = concat!(scanner_path!(), "/sensors/", sensor_id!());
 /// 2D 相机（`2dscanner` 引擎）的传感器；它的设置都在传感器一级。
 pub const SENSOR_2D_PATH: &str = "/scan/engines/2dscanner/scanners/scanner-0/sensors/sensor-0";
 /// 网卡配置。
@@ -64,10 +88,13 @@ pub const ALIGNED: i64 = 1;
 /// 对准状态：对准中。
 pub const ALIGNING: i64 = 2;
 
-// 传感器参数中的曝光模式、单次曝光、多次曝光与有效区域。
+/// 传感器参数中的曝光模式。
 pub const EXPOSURE_MODE_PATH: &str = "/parameters/exposureSettings/exposureMode";
+/// 传感器参数中的单次曝光。
 pub const SINGLE_EXPOSURE_PATH: &str = "/parameters/exposureSettings/singleExposure";
+/// 传感器参数中的多次曝光。
 pub const MULTI_EXPOSURE_PATH: &str = "/parameters/exposureSettings/multipleExposures";
+/// 传感器参数中的有效区域。
 pub const ACTIVE_AREA_PATH: &str = "/parameters/activeAreaSettings/activeArea";
 /// 曝光模式：单次。
 pub const EXPOSURE_MODE_SINGLE: i64 = 0;
@@ -127,10 +154,10 @@ async fn discover_one() -> Result<SocketAddr> {
 /// 打印 API 版本与设备信息。设备由另一台 PC 上的 GoPxL 控制时返回错误，错误信息给出控制方的地址，要改连控制方。
 pub async fn verify_connection(system: &System) -> Result {
     let client = system.client();
-    let version = client.read("/version").response().await?.payload;
+    let version = client.read("/version").await?.payload;
     println!("API version is {}.", text(&version["apiVersion"]));
 
-    let info = client.read("/environ/info").response().await?.payload;
+    let info = client.read("/environ/info").await?.payload;
     let (model, serial) = (text(&info["model"]), text(&info["serialNumber"]));
     let application = info["applicationType"].as_i64();
     let device = match application {
@@ -143,18 +170,14 @@ pub async fn verify_connection(system: &System) -> Result {
     println!("This device is {device}.");
     // 传感器本身之外的应用，序列号属于它连接的传感器。
     if application != Some(0) {
-        let sensor = client.read(SENSOR_PATH).response().await?.payload;
+        let sensor = client.read(SENSOR_PATH).await?.payload;
         println!(
             "The serial number of {SCANNER_ID} {SENSOR_ID} is {}.",
             text(&sensor["serialNumber"])
         );
     }
 
-    let remote = client
-        .read("/environ/remoteController")
-        .response()
-        .await?
-        .payload;
+    let remote = client.read("/environ/remoteController").await?.payload;
     if remote["remoteConnected"].as_bool() == Some(true) {
         return Err(format!(
             "this device is controlled by a remote controller at IP {} with control port {}; \
@@ -172,6 +195,13 @@ pub fn text(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
+}
+
+/// 打印失败步骤的错误，不中止示例。
+pub fn report<T>(result: gopxl::Result<T>) {
+    if let Err(error) = result {
+        eprintln!("Error: {error}");
+    }
 }
 
 /// 打印小节标题。
@@ -202,7 +232,7 @@ pub fn scan_source(key: &str) -> String {
 
 /// 读 `path`，取载荷中 `pointer` 处的值；缺失时报错。
 pub async fn read_at(client: &Client, path: &str, pointer: &str) -> Result<Value> {
-    let payload = client.read(path).response().await?.payload;
+    let payload = client.read(path).await?.payload;
     let value = payload
         .pointer(pointer)
         .ok_or_else(|| format!("{path} has no {pointer}"))?;
@@ -229,7 +259,7 @@ pub async fn set_scan_mode(client: &Client, mode: i64, name: &str) -> Result {
         println!("Setting scan mode to {name}...");
         let mut patch = Value::object();
         patch.set(SCAN_MODE_PATH, mode)?;
-        client.update(SCANNER_PATH, patch).response().await?;
+        client.update(SCANNER_PATH, patch).await?;
     }
     Ok(())
 }
@@ -240,7 +270,6 @@ pub async fn enable_intensity(client: &Client) -> Result {
     let intensity = r#"{"parameters":{"scanModeSettings":{"intensityEnabled":true}}}"#;
     client
         .update(SCANNER_PATH, intensity.parse::<Value>()?)
-        .response()
         .await?;
     Ok(())
 }
@@ -259,7 +288,6 @@ pub async fn enable_gdp(client: &Client) -> Result {
     println!("Enabling Gocator Protocol...");
     client
         .update("/controls/gocator", r#"{"enabled":true}"#.parse::<Value>()?)
-        .response()
         .await?;
     Ok(())
 }
@@ -272,18 +300,13 @@ pub async fn add_output(client: &Client, source: &str, output_id: i64) -> Result
     payload.set("autoShift", true)?;
     client
         .call("/controls/gocator/outputs/commands/add", payload)
-        .response()
         .await?;
     Ok(())
 }
 
 /// `source` 不在 GDP 输出表中时把它加到 0 号。按 `source` 精确匹配，输出表里有其他数据源时照样添加。
 pub async fn ensure_output(client: &Client, source: &str) -> Result {
-    let outputs = client
-        .read("/controls/gocator/outputs")
-        .response()
-        .await?
-        .payload;
+    let outputs = client.read("/controls/gocator/outputs").await?.payload;
     let added = outputs["map"]
         .as_array()
         .ok_or("/controls/gocator/outputs has no \"map\"")?

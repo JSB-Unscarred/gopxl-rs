@@ -28,7 +28,6 @@ async fn main() -> common::Result {
     println!("Enabling recording...");
     client
         .update(RECORDING_PATH, r#"{"enabled":true}"#.parse::<Value>()?)
-        .response()
         .await?;
 
     println!("Setting frame rate to {FRAMERATE}...");
@@ -36,15 +35,9 @@ async fn main() -> common::Result {
     params.set(common::TRIGGER_SOURCE_PATH, common::TRIGGER_MODE_TIME)?;
     params.set(MAX_FRAMERATE_PATH, false)?;
     // 先关闭 maxFrameRateEnabled 再设帧率：开启时有的扫描引擎把 frameRate 设为只读。
-    client
-        .update(common::SCANNER_PATH, params.clone())
-        .response()
-        .await?;
+    client.update(common::SCANNER_PATH, params.clone()).await?;
     params.set(FRAMERATE_PATH, FRAMERATE)?;
-    client
-        .update(common::SCANNER_PATH, params)
-        .response()
-        .await?;
+    client.update(common::SCANNER_PATH, params).await?;
 
     common::start_if_ready(&system).await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -61,7 +54,6 @@ async fn main() -> common::Result {
             REPLAY_PATH,
             r#"{"enabled":true,"frameRate":5}"#.parse::<Value>()?,
         )
-        .response()
         .await?;
 
     let frame_count = common::read_at(client, "/replay", "/frameCount")
@@ -81,7 +73,7 @@ async fn main() -> common::Result {
         seek.set("positionDomain", 0)?;
         // position 从 0 开始。
         seek.set("position", frame_count - 1)?;
-        client.call(REPLAY_SEEK_PATH, seek).response().await?;
+        client.call(REPLAY_SEEK_PATH, seek).await?;
         println!("Frame changed to {frame_count}");
     }
     Ok(())

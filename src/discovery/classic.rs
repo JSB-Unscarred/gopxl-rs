@@ -10,14 +10,14 @@
 //! | 16 | `i64` 签名 `"LMIUDP\0\0"` | `i64` 状态，1 为成功 |
 //! | 24 | `i64` 序列号（`GetIP` 为 0） | `i64` 签名 |
 //!
-//! [`handle_reply`] 按 `MsgId` 分派，不看数据报长度：回复只要含有用到的字段即可解析。`app_id` 与 `serial_number`
-//! 都用序列号的低 32 位。读取方式与父模块相同：Length 字段不校验，字段不全的坏报文只得到 `Err`。
+//! [`parse_reply`] 按 `MsgId` 分派，不看数据报长度：回复只要含有用到的字段即可解析。读取方式与父模块相同：
+//! Length 字段不校验，字段不全的坏报文只得到 `Err`。
 
 use std::net::Ipv4Addr;
 
 use bytes::Buf;
 
-use super::{DiscoveryError, Instance};
+use super::{DecodeError, Instance};
 
 /// 经典发现的 UDP 端口：命令与回复都广播到这个端口。
 pub const PORT: u16 = 3220;
@@ -52,45 +52,55 @@ fn command(msg_id: u64, serial: u32) -> [u8; 32] {
     out
 }
 
-/// 处理经典 socket 上的一个数据报；`instances` 是本次发现的结果，只查找、修改其中的经典实例（经典实例与 GoPxL
-/// 实例之间不去重）。
-///
-/// - `GetIP` 回复且序列号是新的：追加经典实例（`app_id` 为 `"classic-<序列号>"`、`app_name` 为
-///   `"Gocator Classic"`），返回 `Some(序列号)`，调用方随后广播 [`encode_get_info`]；序列号已存在时返回 `None`；
-/// - `GetInfo` 回复：按序列号就地更新 `app_version`、`control_port`、`gdp_port`（`DataPort`）、`web_port`，
-///   返回 `None`；未知序列号忽略；
-/// - 偏移 16 是签名的 `GetIP` / `GetInfo` 命令（包括自己广播的）返回 [`DiscoveryError::Command`]。
-pub fn handle_reply(
-    datagram: &[u8],
-    instances: &mut Vec<Instance>,
-) -> Result<Option<u32>, DiscoveryError> {
+/// 经典设备的一条回复。`serial` 是序列号 `i64` 字段的低 32 位，与 [`Instance::serial_number`] 的 `u32` 一致。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// `GetIP` 回复：一台设备的地址。`instance` 的 `app_id` 为 `"classic-<序列号>"`、`app_name` 为
+    /// `"Gocator Classic"`，版本与端口留空，由随后的 `GetInfo` 回复补上。
+    Ip {
+        /// 序列号，[`encode_get_info`] 的参数。
+        serial: u32,
+        /// 经典实例。
+        instance: Instance,
+    },
+    /// `GetInfo` 回复：序列号为 `serial` 的设备的版本与端口。
+    Info {
+        /// 序列号。
+        serial: u32,
+        /// 版本，例如 `"6.1.18.16"`。
+        app_version: String,
+        /// 控制端口。
+        control_port: u16,
+        /// 数据端口（`DataPort`），对应 [`Instance::gdp_port`]。
+        gdp_port: u16,
+        /// Web 端口。
+        web_port: u16,
+    },
+}
+
+/// 解析经典 socket 上的一个数据报。偏移 16 是签名的 `GetIP` / `GetInfo` 命令（包括自己广播的）返回
+/// [`DecodeError::Command`]。
+pub fn parse_reply(datagram: &[u8]) -> Result<Reply, DecodeError> {
     let mut buf = datagram;
     let _length = buf.try_get_u64_le()?;
     let msg_id = buf.try_get_u64_le()?;
     let third = buf.try_get_u64_le()?; // 命令的签名，回复的状态
     let fourth = buf.try_get_u64_le()?; // 命令的序列号，回复的签名
     match msg_id {
-        GET_IP | GET_INFO if third == SIGNATURE => Err(DiscoveryError::Command),
-        _ if third != OK || fourth != SIGNATURE => Err(DiscoveryError::Malformed),
-        GET_IP_REPLY => get_ip_reply(buf, instances),
-        GET_INFO_REPLY => get_info_reply(buf, instances).map(|()| None),
-        _ => Err(DiscoveryError::Malformed),
+        GET_IP | GET_INFO if third == SIGNATURE => Err(DecodeError::Command),
+        _ if third != OK || fourth != SIGNATURE => Err(DecodeError::Malformed),
+        GET_IP_REPLY => get_ip_reply(buf),
+        GET_INFO_REPLY => get_info_reply(buf),
+        _ => Err(DecodeError::Malformed),
     }
 }
 
 /// `GetIP` 回复头部之后的部分：`i64` 序列号、`i64` DHCP，以及地址、掩码、网关，每个前面有 4 字节保留字。
-fn get_ip_reply(
-    mut buf: &[u8],
-    instances: &mut Vec<Instance>,
-) -> Result<Option<u32>, DiscoveryError> {
-    // 序列号只取 `i64` 字段的低 32 位，与 `Instance::serial_number` 的 `u32` 一致。
+fn get_ip_reply(mut buf: &[u8]) -> Result<Reply, DecodeError> {
     let serial = buf.try_get_u32_le()?;
     skip(&mut buf, 4)?;
-    if find(instances, serial).is_some() {
-        return Ok(None);
-    }
     let dhcp = buf.try_get_u64_le()? != 0;
-    instances.push(Instance {
+    let instance = Instance {
         classic: true,
         address: Some(read_ip(&mut buf)?),
         mask: Some(read_ip(&mut buf)?),
@@ -100,12 +110,12 @@ fn get_ip_reply(
         serial_number: Some(serial),
         dhcp,
         ..Instance::default()
-    });
-    Ok(Some(serial))
+    };
+    Ok(Reply::Ip { serial, instance })
 }
 
 /// `GetInfo` 回复头部之后的部分。字段紧密排列，只取序列号、版本与端口。
-fn get_info_reply(mut buf: &[u8], instances: &mut [Instance]) -> Result<(), DiscoveryError> {
+fn get_info_reply(mut buf: &[u8]) -> Result<Reply, DecodeError> {
     skip(&mut buf, 2)?; // attr_size，含义未知
     let serial = buf.try_get_u32_le()?;
     let [major, minor, release, build] = buf.try_get_u32_le()?.to_be_bytes();
@@ -113,32 +123,23 @@ fn get_info_reply(mut buf: &[u8], instances: &mut [Instance]) -> Result<(), Disc
     skip(&mut buf, 8 + 1 + 17 + 4 + 17)?;
     let control_port = buf.try_get_u16_le()?;
     skip(&mut buf, 4)?; // UpgradePort、HealthPort
-    let data_port = buf.try_get_u16_le()?;
-    let web_port = buf.try_get_u16_le()?;
-    if let Some(instance) = find(instances, serial) {
-        instance.app_version = format!("{major}.{minor}.{release}.{build}");
-        instance.control_port = control_port;
-        instance.gdp_port = data_port;
-        instance.web_port = web_port;
-    }
-    Ok(())
-}
-
-/// 序列号为 `serial` 的经典实例。
-fn find(instances: &mut [Instance], serial: u32) -> Option<&mut Instance> {
-    instances
-        .iter_mut()
-        .find(|i| i.classic && i.serial_number == Some(serial))
+    Ok(Reply::Info {
+        serial,
+        app_version: format!("{major}.{minor}.{release}.{build}"),
+        control_port,
+        gdp_port: buf.try_get_u16_le()?,
+        web_port: buf.try_get_u16_le()?,
+    })
 }
 
 /// 跳过 4 字节保留字，读取网络字节序的 IPv4 地址（第一个字节是第一段）。
-fn read_ip(buf: &mut &[u8]) -> Result<Ipv4Addr, DiscoveryError> {
+fn read_ip(buf: &mut &[u8]) -> Result<Ipv4Addr, DecodeError> {
     skip(buf, 4)?;
     Ok(Ipv4Addr::from(buf.try_get_u32()?))
 }
 
 /// 跳过 `n` 字节不使用的字段。
-fn skip(buf: &mut &[u8], n: usize) -> Result<(), DiscoveryError> {
-    *buf = buf.get(n..).ok_or(DiscoveryError::Malformed)?;
+fn skip(buf: &mut &[u8], n: usize) -> Result<(), DecodeError> {
+    *buf = buf.get(n..).ok_or(DecodeError::Malformed)?;
     Ok(())
 }

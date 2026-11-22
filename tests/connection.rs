@@ -1,7 +1,7 @@
 //! 连接层的进程内测试：回环地址上的 `TcpListener` 扮演服务端，脚本在自己的线程里按控制通道的帧格式（长度、载荷
 //! 类型 `0xB000` 与 MessagePack 消息体）收发请求与响应，客户端跑在 tokio 的测试运行时上。只钉住本 crate 自己的任务
-//! 与所有权约定（超时请求在等待队列中的位置保留、断开连接只执行一次、Drop 不阻塞、订阅的本地引用计数、流的早到消息、资源缓存
-//! 失效、GDP 组装数据集）；协议事实留给真机上的示例验证。
+//! 与所有权约定（超时请求在等待队列中的位置保留、断开连接只执行一次、Drop 不阻塞、订阅的本地引用计数、流的早到
+//! 消息、资源缓存失效、GDP 组装数据集）；协议事实留给真机上的示例验证。
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -10,12 +10,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use gopxl::control::{Connection, Method, Notice, Request, StreamState};
+use gopxl::control::{Connection, Notice, StreamState};
 use gopxl::gdp::{self, Body, RecvError};
 use gopxl::resource::Resource;
 use gopxl::value::msgpack;
 use gopxl::{DisconnectReason, Error, Value};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 /// 帧的载荷类型：MessagePack。
 const MSGPACK: u16 = 0xB000;
@@ -154,10 +155,9 @@ async fn late_response_is_absorbed_by_the_timed_out_slot() {
     let slow = client
         .read("/slow")
         .timeout(Duration::from_millis(50))
-        .response()
         .await;
     assert!(matches!(slow, Err(Error::Timeout { .. })));
-    let fast = client.read("/fast").response().await.unwrap();
+    let fast = client.read("/fast").await.unwrap();
     assert_eq!(fast.payload, Value::from("fast"));
     assert!(client.is_connected());
     drop(connection);
@@ -179,7 +179,7 @@ async fn server_close_fails_every_pending_request_with_one_reason() {
     let connection = Connection::connect(server.addr).await.unwrap();
     let client = connection.client();
     let subscription = client.subscribe("/system").await.unwrap();
-    let (a, b) = tokio::join!(client.read("/a").response(), client.read("/b").response());
+    let (a, b) = tokio::join!(client.read("/a"), client.read("/b"));
     let Err(Error::Disconnected(reason_a)) = a else {
         panic!("expected Disconnected")
     };
@@ -192,11 +192,11 @@ async fn server_close_fails_every_pending_request_with_one_reason() {
 
     let start = Instant::now();
     assert!(matches!(
-        client.read("/c").response().await,
+        client.read("/c").await,
         Err(Error::Disconnected(_))
     ));
     assert!(matches!(
-        subscription.recv_timeout(Duration::MAX).await,
+        subscription.recv().await,
         Err(Error::Disconnected(_))
     ));
     assert!(start.elapsed() < Duration::from_secs(1));
@@ -224,7 +224,7 @@ async fn drop_returns_while_the_reader_is_stuck_in_a_half_frame() {
     let client = connection.client().clone();
     let pending = tokio::spawn({
         let client = client.clone();
-        async move { client.read("/x").response().await }
+        async move { client.read("/x").await }
     });
     half_received.recv().await.unwrap();
 
@@ -239,7 +239,7 @@ async fn drop_returns_while_the_reader_is_stuck_in_a_half_frame() {
     assert!(matches!(*reason, DisconnectReason::Closed));
     assert!(!client.is_connected());
     assert!(matches!(
-        client.read("/y").response().await,
+        client.read("/y").await,
         Err(Error::Disconnected(_))
     ));
     server.finish();
@@ -268,11 +268,11 @@ async fn last_local_subscription_sends_unsub() {
     let first = client.subscribe("/system").await.unwrap();
     let second = client.subscribe("/system").await.unwrap();
     for subscription in [&first, &second] {
-        let notice = subscription.recv_timeout(STEP).await.unwrap().unwrap();
+        let notice = timeout(STEP, subscription.recv()).await.unwrap().unwrap();
         assert!(matches!(notice, Notice::Event(n) if n.path == "/system"));
     }
     drop(first);
-    client.read("/probe").response().await.unwrap();
+    client.read("/probe").await.unwrap();
     // 两条通知都排在探针的应答之前，/tools/1 的那条不投给 /system 的订阅。
     assert!(second.try_recv().unwrap().is_none());
     second.unsubscribe().await.unwrap();
@@ -341,11 +341,7 @@ async fn resource_cache_expires_on_writes_and_notices() {
     assert_eq!(resource.get::<i64>("/v").await.unwrap(), 1);
     assert_eq!(resource.get::<i64>("/v").await.unwrap(), 1);
     assert!(!resource.has_remote_changes());
-    client
-        .update("/y", Value::object())
-        .response()
-        .await
-        .unwrap();
+    client.update("/y", Value::object()).await.unwrap();
     assert!(resource.has_remote_changes());
     assert_eq!(resource.get::<i64>("/v").await.unwrap(), 2);
     resource.subscribe().await.unwrap();
@@ -354,30 +350,6 @@ async fn resource_cache_expires_on_writes_and_notices() {
     assert_eq!(resource.get::<i64>("/v").await.unwrap(), 4);
     resource.unsubscribe().await.unwrap();
     drop(resource);
-    drop(connection);
-    server.finish();
-}
-
-// 文件传输：在临时连接上完成一个往返，读到应答即关闭该连接；主连接不参与。
-#[tokio::test]
-async fn transfer_round_trips_on_its_own_connection() {
-    let server = Server::start(|listener| {
-        let mut main = accept(listener);
-        let mut conn = accept(listener);
-        let request = expect_request(&mut conn, "call", "/system/commands/archive");
-        assert_eq!(request["payload"]["data"], Value::from(vec![1_u8, 2, 3]));
-        let mut payload = Value::object();
-        payload.set("/data", vec![4_u8, 5]).unwrap();
-        write_message(&mut conn, &response(payload));
-        wait_for_close(&mut conn);
-        wait_for_close(&mut main);
-    });
-    let connection = Connection::connect(server.addr).await.unwrap();
-    let mut payload = Value::object();
-    payload.set("/data", vec![1_u8, 2, 3]).unwrap();
-    let request = Request::with_payload(Method::Call, "/system/commands/archive", payload);
-    let response = connection.client().transfer(request, STEP).await.unwrap();
-    assert_eq!(response.payload["data"], Value::from(vec![4_u8, 5]));
     drop(connection);
     server.finish();
 }

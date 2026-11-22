@@ -166,7 +166,8 @@ impl Resource {
     /// 发送补丁 `patch`（`update`）；多个修改用 [`Value::set`] 写进同一个补丁，一次发出。服务端整体替换数组，
     /// 修改数组元素时写入整个数组。
     ///
-    /// 开启校验时，补丁中对象以外的每个值按所在位置的 schema 节点校验，第一个不合格的值报 `Validation`，请求不发出。补丁只放要修改的字段：读到的整份数据含只读字段，原样写回会被拒绝。
+    /// 开启校验时，补丁中对象以外的每个值按所在位置的 schema 节点校验，第一个不合格的值报 `Validation`，请求
+    /// 不发出。补丁只放要修改的字段：读到的整份数据含只读字段，原样写回会被拒绝。
     pub async fn update(&mut self, patch: impl Into<Value>) -> Result<()> {
         let patch = patch.into();
         if self.validation {
@@ -189,7 +190,6 @@ impl Resource {
         self.client
             .update(&self.path, patch)
             .timeout(self.timeout)
-            .response()
             .await?;
         Ok(())
     }
@@ -217,7 +217,8 @@ impl Resource {
         Ok(self.schema.insert(schema))
     }
 
-    /// 用 `pointer` 处的 schema 节点校验 `value`，不发送；空表即通过，schema 中找不到这个位置时不约束。用的是缓存的 schema，设备状态改变之后可能过期，需要时先 [`invalidate`](Self::invalidate)。
+    /// 用 `pointer` 处的 schema 节点校验 `value`，不发送；空表即通过，schema 中找不到这个位置时不约束。用的是
+    /// 缓存的 schema，设备状态改变之后可能过期，需要时先 [`invalidate`](Self::invalidate)。
     pub async fn validate(&mut self, pointer: &str, value: &Value) -> Result<Vec<String>> {
         let node = schema::schema_for_path(self.schema().await?, pointer);
         Ok(node
@@ -268,7 +269,7 @@ impl Resource {
     /// 时报 `Payload`（响应形态见 [协议假设 R2](crate::docs::assumptions)）。
     pub async fn create_child(&self, args: impl Into<Value>) -> Result<Resource> {
         let response = self.client.create(&self.path, args);
-        let payload = response.timeout(self.timeout).response().await?.payload;
+        let payload = response.timeout(self.timeout).await?.payload;
         let path = [payload["path"].as_str(), href(&payload)]
             .into_iter()
             .flatten()
@@ -285,13 +286,7 @@ impl Resource {
     /// 不能再用它。删除子项用 `children` 得到的资源，或对 `child_paths` 返回的绝对路径 `Resource::new`；`child` 只接受
     /// 相对路径。
     pub async fn delete(self) -> Result<()> {
-        match self
-            .client
-            .delete(&self.path)
-            .timeout(self.timeout)
-            .response()
-            .await
-        {
+        match self.client.delete(&self.path).timeout(self.timeout).await {
             Err(Error::Request(e)) if e.response.status == Status::NOT_FOUND => Ok(()),
             result => result.map(|_| ()),
         }
@@ -305,14 +300,12 @@ impl Resource {
 
     /// 调用命令 `<路径>/commands/<name>`；超时同 [`call`](Self::call)。
     pub fn command(&self, name: &str, args: impl Into<Value>) -> Transaction {
-        let path = self.join(&format!("commands/{name}"));
-        self.client.call(&path, args).timeout(self.timeout)
+        self.child(&format!("commands/{name}")).call(args)
     }
 
     /// 调用动作 `<路径>/actions/<name>`；超时同 [`call`](Self::call)。
     pub fn action(&self, name: &str, args: impl Into<Value>) -> Transaction {
-        let path = self.join(&format!("actions/{name}"));
-        self.client.call(&path, args).timeout(self.timeout)
+        self.child(&format!("actions/{name}")).call(args)
     }
 
     /// `_links` 中 `go:command` 各链接 href 的最后一段。
@@ -339,15 +332,6 @@ impl Resource {
         Ok(())
     }
 
-    /// 本路径下的相对路径 `rel`，拼接规则见 [`child`](Self::child)。
-    fn join(&self, rel: &str) -> String {
-        format!(
-            "{}/{}",
-            self.path.trim_end_matches('/'),
-            rel.trim_start_matches('/')
-        )
-    }
-
     /// 取消订阅：等 `unSub` 写出、不等应答（见 [`Subscription::unsubscribe`]）；未订阅时
     /// 什么也不做。先取空队列，已到达的通知照样使缓存过期。
     pub async fn unsubscribe(&mut self) -> Result<()> {
@@ -361,6 +345,15 @@ impl Resource {
     /// 是否已订阅。
     pub fn is_subscribed(&self) -> bool {
         self.subscription.is_some()
+    }
+
+    /// 本路径下的相对路径 `rel`，拼接规则见 [`child`](Self::child)。
+    fn join(&self, rel: &str) -> String {
+        format!(
+            "{}/{}",
+            self.path.trim_end_matches('/'),
+            rel.trim_start_matches('/')
+        )
     }
 
     /// 同一连接上路径为 `path` 的资源，继承超时与校验设置，子资源与父资源的写入按同样的规则检查。
@@ -390,12 +383,7 @@ impl Resource {
     async fn read(&self, args: Map) -> Result<Value> {
         let mut request = Request::new(Method::Read, self.path.clone());
         request.args = args.into();
-        let response = self
-            .client
-            .send(request)
-            .timeout(self.timeout)
-            .response()
-            .await?;
+        let response = self.client.send(request).timeout(self.timeout).await?;
         Ok(response.payload)
     }
 

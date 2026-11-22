@@ -48,27 +48,20 @@ async fn main() -> common::Result {
             r#"{"name":"job01","enabled":true}"#.parse::<Value>()?,
         )
         .timeout(common::EXTENDED_TIMEOUT)
-        .response()
         .await?;
 
     let mut trigger = Value::object();
     trigger.set(common::TRIGGER_SOURCE_PATH, common::TRIGGER_MODE_TIME)?;
-    client
-        .update(common::SENSOR_2D_PATH, trigger)
-        .response()
-        .await?;
+    client.update(common::SENSOR_2D_PATH, trigger).await?;
 
     let mut exposure = Value::object();
     exposure.set("/parameters/generalSettings/exposure", 60.0)?;
-    client
-        .update(common::SENSOR_2D_PATH, exposure)
-        .response()
-        .await?;
+    client.update(common::SENSOR_2D_PATH, exposure).await?;
 
     setup_script_tool(client).await?;
 
     common::enable_gdp(client).await?;
-    let output = client.read(IMAGE_OUTPUT_PATH).response().await?.payload;
+    let output = client.read(IMAGE_OUTPUT_PATH).await?.payload;
     let source = output["dataSourceId"]
         .as_str()
         .ok_or("the image output has no \"dataSourceId\"")?;
@@ -93,24 +86,21 @@ async fn setup_script_tool(client: &Client) -> common::Result {
             "/tools/",
             r#"{"type":"Script","autoConnect":true,"position":0}"#.parse::<Value>()?,
         )
-        .response()
         .await?;
     client
         .update(
             SCRIPT_TOOL_PATH,
             r#"{"parameters":{"NumberOfOutputs":4}}"#.parse::<Value>()?,
         )
-        .response()
         .await?;
     // 输出类型：18 为图像，5 为测量值。
     let types =
         r#"{"parameters":{"Output0Type":18,"Output1Type":5,"Output2Type":5,"Output3Type":5}}"#;
     client
         .update(SCRIPT_TOOL_PATH, types.parse::<Value>()?)
-        .response()
         .await?;
     let mut code = Value::object();
     code.set("/parameters/Code/code", SCRIPT)?;
-    client.update(SCRIPT_TOOL_PATH, code).response().await?;
+    client.update(SCRIPT_TOOL_PATH, code).await?;
     Ok(())
 }

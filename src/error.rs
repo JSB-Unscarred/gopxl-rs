@@ -1,6 +1,6 @@
-//! 连接层、`System` 与 `Resource` 的错误类型 [`Error`]，以及断开连接的原因 [`DisconnectReason`]。变体按调用方能做什么划分：重试或重连
-//! （`Connect`、`Timeout`、`Disconnected`），查看服务端的回复（`Request`、`Payload`），修正参数（`InvalidArgument`、
-//! `Validation`）。
+//! 连接层、`System` 与 `Resource` 的错误类型 [`Error`]，以及断开连接的原因 [`DisconnectReason`]。变体按调用方
+//! 能做什么划分：重试或重连（`Connect`、`Timeout`、`Disconnected`），查看服务端的回复（`Request`、`Payload`），
+//! 修正参数（`InvalidArgument`、`Validation`）。
 
 use std::fmt;
 use std::io;
@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::control::{InboundError, Method, Response};
+use crate::control::{DecodeError, Method, Response};
 use crate::frame::FrameError;
 
 /// 本 crate 连接层的 `Result`。
@@ -33,7 +33,7 @@ pub enum DisconnectReason {
     Write(io::Error),
     /// 坏帧：服务端从不产生，字节流已不可信。
     #[error(transparent)]
-    Decode(#[from] InboundError),
+    Decode(#[from] DecodeError),
 }
 
 /// 连接层、`System` 与 `Resource` 的错误，变体的划分见模块文档。

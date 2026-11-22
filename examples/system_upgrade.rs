@@ -7,10 +7,11 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gopxl::control::{Client, Method, Notice, Request};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::time::{Instant, timeout_at};
 
 const UPGRADE_COMMAND: &str = "/system/commands/upgrade";
 /// 升级状态（`upgradeState`、`upgradePercentComplete`）所在的资源，也是订阅的表达式。
@@ -57,11 +58,9 @@ async fn main() -> common::Result {
 
     let deadline = Instant::now() + UPGRADE_COMPLETE_TIMEOUT;
     let outcome = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let notice = subscription
-            .recv_timeout(remaining)
-            .await?
-            .ok_or("the upgrade did not complete within 5 minutes")?;
+        let notice = timeout_at(deadline, subscription.recv())
+            .await
+            .map_err(|_| "the upgrade did not complete within 5 minutes")??;
         // `Notice::Lagged` 表示通知队列满时丢掉了若干条，丢掉的可能正是 /system 的通知，同样重读状态。
         if matches!(&notice, Notice::Event(n) if n.path != UPGRADE_STATUS_PATH) {
             continue;
@@ -83,7 +82,7 @@ async fn main() -> common::Result {
 
 /// 读 `/system`，打印升级进度并返回 `upgradeState`。
 async fn read_progress(client: &Client) -> common::Result<i64> {
-    let status = client.read(UPGRADE_STATUS_PATH).response().await?.payload;
+    let status = client.read(UPGRADE_STATUS_PATH).await?.payload;
     let state = status["upgradeState"]
         .as_i64()
         .ok_or("/system has no \"upgradeState\"")?;

@@ -62,11 +62,11 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoJson::Add`、`Copy`、`Move`、`Patch`、`Flatten`、`Unflatten`、`GetHandle` | 不提供 | 用 `set` / `remove` 组合 |
 | `GoRequest::GoRequest(method, uri, content, args)` | `control::Request::new(Method, impl Into<String>)`、`Request::with_payload(Method, impl Into<String>, impl Into<Value>) -> Request`，`args` 字段另行设置 | `payload`、`args` 默认为 `{}`（线上 `0x80`）；路径原样发送 |
 | `GoRequest::Method`、`Uri`、`Content`、`Arguments` | `Request` 的 `method`、`path`、`payload`、`args` 字段 |  |
-| `GoRequest::ToByteArray` | `Request::encode(&self, &mut Vec<u8>) -> Result<(), EncodeError>` | 写出含 carrier 帧头的整帧；长度超过 `u32::MAX` 时报错，不写出任何字节 |
+| `GoRequest::ToByteArray` | `Request::encode(&self) -> Result<Vec<u8>, EncodeError>` | 返回含 carrier 帧头的整帧；长度超过 `u32::MAX` 时报错 |
 | `GoRequest::Id`（.NET 的 `RequestId`） | 不提供 | 线上没有请求 id |
 | .NET 的 `IGoCtrlChannel` 及其三个委托、`GoRequest(string, string)`、`ToJsonArray`、`Dispose`、`GetHashCode` | 不提供 | 方法名用 `Method` 枚举；线上只用 MessagePack；`Dispose` 即 drop |
 | `GoRequestMethod::ToString` | `Method::as_str` | 另有 `ListSub`、`ClearSub`、`ListStream`；拼写与服务端精确一致（`unSub`、`cancelStream`） |
-| `GoResponse::Type`、`GoResponseType::FromString`；`GoCtrlChannelV1` 的读帧 | `control::Inbound::decode(Bytes) -> Result<Inbound, InboundError>` | 未知 `type` 为 `Inbound::Other`；服务端从不产生的帧报错，连接随之断开 |
+| `GoResponse::Type`、`GoResponseType::FromString`；`GoCtrlChannelV1` 的读帧 | `control::Inbound::decode(Bytes) -> Result<Inbound, control::DecodeError>` | 未知 `type` 为 `Inbound::Other`；服务端从不产生的帧报错，连接随之断开 |
 | `GoResponse::Status`、`Path`、`Payload`（`GoRequestResponse`） | `control::Response` 的 `status`、`path`、`payload` 字段 | 缺少 `status` 是坏帧；`path` 缺失为空串，`payload` 缺失为 `Nil` |
 | `GoNotificationResponse::NotificationType`；`GoNotificationType::FromString` | `control::Notification` 的 `event` 字段（`EventType`） | 未知字符串为 `EventType::Other` |
 | `GoStreamResponse::StreamIdentifier`、`StreamStatus` | `control::StreamMessage` 的 `stream_id`、`state`（`StreamState`）字段 |  |
@@ -78,11 +78,11 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoRestClient::IsConnected` | `control::Client::is_connected() -> bool` | 连接断开后为 `false`；`Connection::client()` 取得句柄，clone 可移到别的任务，不让连接存活 |
 | `GoRestClient::Read`、`Update`、`Create`、`Delete`、`Call` | `Client::read(&str)`、`update(&str, impl Into<Value>)`、`create(&str, impl Into<Value>)`、`delete(&str)`、`call(&str, impl Into<Value>)`，均返回 `Transaction` | 第二个参数是线上的 `payload`；`args` 经 `Client::send` 设置；写出失败或超时即断开连接 |
 | — | `Client::send(Request) -> Transaction` | 任意方法与 `args`，`listSub`、`clearSub`、`listStream` 也经它发送；`stream`、`cancelStream` 报 `InvalidArgument`，流见 `open_stream` |
-| `GoTransaction::GetResponse`、`CheckResponse` | `Transaction::timeout(Duration) -> Transaction`、`response() -> Result<Response>` | `response()` 才写出请求，默认 3 s 只覆盖等待应答；`status` 不是 OK 时为 `Error::Request`；超时为 `Error::Timeout`，迟到的应答被丢弃，连接照常可用；丢弃 `Transaction` 则什么也不发 |
+| `GoTransaction::GetResponse`、`CheckResponse` | `Transaction::timeout(Duration) -> Transaction`；`transaction.await` 得到 `Result<Response>`（`impl IntoFuture`） | `.await` 时才写出请求，每个请求一次装箱分配；默认 3 s 只覆盖等待应答；`status` 不是 OK 时为 `Error::Request`；超时为 `Error::Timeout`，迟到的应答被丢弃，连接照常可用；丢弃 `Transaction` 则什么也不发 |
 | `GoTransaction::GetRequest`、`GetResponseFuture` | 不提供 | 请求在调用方手里；方法与路径出现在错误里 |
-| `GoRestClient::Sub`、`UnSub`、`SetSubHandler` | `Client::subscribe(&str) -> Result<Subscription>`；`Subscription::recv_timeout(Duration) -> Result<Option<Notice>>`、`recv() -> Result<Notice>`、`try_recv() -> Result<Option<Notice>>`；`unsubscribe()` 等 `unSub` 写出，drop 则交给一个 task | 调用方拉取：每个订阅一个队列（1024 条，满了丢最老的并产出 `Notice::Lagged`，读任务从不等待）；只收到服务端按该表达式会投递的通知；同一表达式的订阅共享服务端订阅，最后一个注销时写出 `unSub`，不等应答；`sub` 失败或超时时同样注销 |
+| `GoRestClient::Sub`、`UnSub`、`SetSubHandler` | `Client::subscribe(&str) -> Result<Subscription>`；`Subscription::recv() -> Result<Notice>`、`try_recv() -> Result<Option<Notice>>`；`unsubscribe()` 等 `unSub` 写出，drop 则交给一个 task | 调用方拉取，限时用 `tokio::time::timeout`：每个订阅一个队列（1024 条，满了丢最老的并产出 `Notice::Lagged`，读任务从不等待）；只收到服务端按该表达式会投递的通知；同一表达式的订阅共享服务端订阅，最后一个注销时写出 `unSub`，不等应答；`sub` 失败或超时时同样注销 |
 | `GoRestClient::AddNotificationListener`、`RemoveNotificationListener`、`ReplaceListenerCallback`、`ClearAllListeners` | 不提供 | 在自己的任务里对 `Subscription` 循环 `recv`，drop 即移除 |
-| `GoRestClient::StartStream`、`StopStream`、`SetStreamHandler` | `Client::open_stream(&str, impl Into<Value>) -> Result<StreamHandle>`；`StreamHandle::recv_timeout(&mut self, Duration) -> Result<Option<StreamMessage>>`、`recv()`、`try_recv()`；drop 即停止 | 每个流一条连接，等待应答 5 s，`status` 不是 OK 时为 `Error::Request`；应答前到达的数据排在最前；结束消息（`Complete` / `Abort`）照常取出；应答之后的多余响应忽略；关闭连接即停止，从不发 `cancelStream`；本地缓冲 4 条，满时暂停读取，服务端随之放慢 |
+| `GoRestClient::StartStream`、`StopStream`、`SetStreamHandler` | `Client::open_stream(&str, impl Into<Value>) -> Result<StreamHandle>`；`StreamHandle::recv(&mut self) -> Result<StreamMessage>`、`try_recv()`；drop 即停止 | 每个流一条连接，等待应答 5 s，取消息限时用 `tokio::time::timeout`；`status` 不是 OK 时为 `Error::Request`；应答前到达的数据排在最前；结束消息（`Complete` / `Abort`）照常取出；应答之后的多余响应忽略；关闭连接即停止，从不发 `cancelStream`；本地缓冲 4 条，满时暂停读取，服务端随之放慢 |
 | `GoRestClient::SetDisconnectHandler`、`SetReadErrorHandler` | 不提供 | 断开后 `is_connected` 为假，之后每个请求、订阅与流都返回 `Disconnected(原因)` |
 | — | `Client::transfer(Request, Duration) -> Result<Response>` | 文件传输（归档、恢复、升级、作业与回放数据）用的临时连接，不阻塞主连接；超时是连续收不到字节的时长；下载的 `Bin` 引用响应帧 |
 | `GoSystem::GoSystem(address, port)`、`SetAddress`、`SetControlPort`、`Connect` | `System::connect(SocketAddr) -> Result<System>` | 构造即连接，断开后请求以 `Disconnected` 失败；端口 0 报 `InvalidArgument` |
@@ -104,7 +104,7 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoDataSet::GdpMsgAt`、`Count`、`Clear`、`Add` | `Vec<gdp::Message>` 的下标、长度与方法 |  |
 | `GoDiscoveryClient::BlockingDiscover`、`InstanceList` | `discovery::discover(Duration) -> io::Result<Vec<Instance>>`、`discover_with_classic(Duration)`（另发现 Gocator 6.x 经典设备） | 每个启用的 IPv4 网卡（含 169.254.x.x）各发一次，单个网卡失败不影响其他网卡；在 0、300、1000 ms 重发；按（地址，Web 端口）去重；GoPxL 实例在前；每次调用都从空列表开始 |
 | `GoDiscoveryClient::GoPxLInstanceList`、`ClassicInstanceList`、`Instance`、`GoPxLInstance`、`ClassicInstance` | 按 `Instance::classic`、`address`、`web_port`、`serial_number` 筛选 `discover` 的结果 |  |
-| `GoRestClient::Sub` 表达式的匹配规则 | `control::SubscriptionExpr::new(&str) -> Result<SubscriptionExpr, SubExprError>`、`delivers(&EventType, &str) -> bool`、`text()` | 按服务端的规则：`*` 跨越 `/`，`/a/*` 也匹配 `/a`，`embeddedUpdated` 匹配祖先；按字节匹配，`.` 不匹配 `\r`、`\n`；拒绝正则元字符 `\| ( ) [ ] { } ^ \` 与 NUL，生成的正则无法编译时同样报错 |
+| `GoRestClient::Sub` 表达式的匹配规则 | `control::SubscriptionExpr::new(&str) -> Result<SubscriptionExpr, SubscriptionExprError>`、`delivers(&EventType, &str) -> bool`、`text()` | 按服务端的规则：`*` 跨越 `/`，`/a/*` 也匹配 `/a`，`embeddedUpdated` 匹配祖先；按字节匹配，`.` 不匹配 `\r`、`\n`；拒绝正则元字符 `\| ( ) [ ] { } ^ \` 与 NUL，生成的正则无法编译时同样报错 |
 | `GoSchemaValidator::SchemaForPath` | `schema::schema_for_path(&Value, &str) -> Option<&Value>` | 路径不在 schema 中时为 `None`；路径与 `Value::pointer` 同一语法（`/` 是键 `""`）；`type` 为可空数组时同样导航 |
 | `GoSchemaValidator::Validate` | `schema::validate(&Value, &Value) -> Vec<String>` | 每条是被违反的关键字与界限（`maximum 10`），空表即通过；`binary` 要求 `Bin`，支持可空类型数组，`enum` 的整数精确比较，空 `enum` 不约束，长度按字符计；`type: "null"` 只接受 `Nil` |
 | `GoSystem::Resource` | `System::resource(impl Into<String>) -> resource::Resource` | 开启写入前的校验；每次调用得到一个独立的 `Resource`，各有各的缓存 |
@@ -143,8 +143,8 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoResourceManager::Client` | `Resource::client() -> &Client` |  |
 | `GO_PXL_SDK_DEFAULT_CONTROL_PORT`、`GO_PXL_SDK_DEFAULT_GDP_SERVER_PORT`、`GO_PXL_SDK_DEFAULT_TCP_TIMEOUT_MILLISECONDS` | `control::DEFAULT_PORT`、`gdp::DEFAULT_PORT`；建立 TCP 连接的 1 s 超时（`Connection::connect`、开流与文件传输） | 3600、3601、1000 ms |
 | `GO_PXL_SDK_DEFAULT_WEB_PORT`、`GO_PXL_SDK_MILLISECONDS_TO_MICROSECONDS_CONVERSION`、发现的 `MAX_MESSAGE_SIZE` 等常量；`GoNotificationType::ToString`、`GoResponseType::ToString`；`Byte`、`ByteArray`、`SerialNum`、`ResourcePath` 别名 | 不提供 | 协议不用 web 端口（实例的见 `Instance::web_port`）；超时用 `Duration`；枚举有 `Debug`；别名即 `u8`、`Vec<u8>`、`String` |
-| `GoGdpMsg::Deserialize`；`GoGdpClient` 的消息分派 | `gdp::decode_message(Bytes) -> Result<Message, gdp::Error>` | 每条消息都解析 CAS；CAS 之后坏掉时为 `Body::Invalid` |
-| — | `gdp::decode_all(Bytes) -> Result<Vec<Message>, gdp::Error>` | 解码控制通道 `/dataSources` 流的 `bin` |
+| `GoGdpMsg::Deserialize`；`GoGdpClient` 的消息分派 | `gdp::decode_message(Bytes) -> Result<Message, gdp::DecodeError>` | 每条消息都解析 CAS；CAS 之后坏掉时为 `Body::Invalid` |
+| — | `gdp::decode_all(Bytes) -> Result<Vec<Message>, gdp::DecodeError>` | 解码控制通道 `/dataSources` 流的 `bin` |
 | `GoGdpMsg::Type` | `gdp::Message` 的 `ty`、`body`（`Body`）字段 |  |
 | `GoGdpMsg::DataSourceId`、`StampSourceId`、`SpaceType`、`HasTransform`、`Transform`、`HasBoundingBox`、`BoundingBox`、`ArrayedCount`、`ArrayedIndex`、`DataSetId`、`IsLastMsg`、`GdpId` | `gdp::Cas` 的字段 | 变换与包围盒是 `Option`；`gdp_id` 在旧服务端的短 CAS 或 0xFFFF 时为 `None` |
 | `GoGdpNull::ErrorStatus` | `Body::Null(Status)` |  |
@@ -154,14 +154,14 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoGdpImage` 的 getter | `gdp::Image` 的字段；`Image::row_size` | `ColumnBased` 为 `transposed`；1.3 的 scale / offset 是 `Option`，剩余字节不足时不读取 |
 | `GoGdpSpots` 的 getter | `gdp::Spots` 的字段 | `PointCount` 即 `spots.len()` |
 | `GoGdpMesh` 的 getter（`ChannelType(i)` 等按下标） | `gdp::Mesh` 的字段，`channels[i]`（`MeshChannel`） | 通道数据按 ID 解码为 `MeshData`，`AllocatedChannelDataCount` 即其长度；先确认字节够再分配 |
-| `GoGdpMeasurement`、`GoGdpString` 的 getter | `gdp::Measurement`、`GdpString` 的字段 | 标签位置是 `Option`；字符串保留内嵌 NUL |
+| `GoGdpMeasurement`、`GoGdpString` 的 getter | `gdp::Measurement`、`gdp::Text` 的字段 | 标签位置是 `Option`；字符串保留内嵌 NUL |
 | `GoGdpRendering::GetGraphics`；`GoGraphics::*Count`、`*At` | `Body::Rendering(Rendering)` 中各图元的 `Vec` | 计数按 `u16` 读取；未知区域类型为 `Region::Unknown` 并跳过；标签另读出 1.5 的对齐与颜色 |
 | `GoGdpFeaturePoint`、`GoGdpFeatureLine`、`GoGdpFeaturePlane`、`GoGdpFeatureCircle` 的 getter | `gdp::PointFeature`、`LineFeature`、`PlaneFeature`、`CircleFeature` 的字段 |  |
 | `GoGdpPixelFormat::PixelBits`、`IsNative`、`ToString` | `gdp::PixelFormat::bits`、`is_legacy`、`name` | `PixelBytes` 不提供，即 `bits() / 8` |
 | `GoPxLDiscoveryProto::Broadcast` 发出的报文 | `discovery::encode_discover() -> [u8; 24]` |  |
-| `GoPxLDiscoveryProto::ParseReply`、`GoDiscoveryClient::ParseReply` | `discovery::parse_announce(&[u8]) -> Result<Instance, DiscoveryError>` | 只解析收到的字节；字段缺失、类型不对或无法解析时取默认值 |
+| `GoPxLDiscoveryProto::ParseReply`、`GoDiscoveryClient::ParseReply` | `discovery::parse_announce(&[u8]) -> Result<Instance, discovery::DecodeError>` | 只解析收到的字节；字段缺失、类型不对或无法解析时取默认值 |
 | `ClassicDiscoveryProto::BroadcastGetIP`、`SendGetInfo` 发出的报文 | `discovery::classic::encode_get_ip() -> [u8; 32]`、`encode_get_info(u32) -> [u8; 32]` |  |
-| `ClassicDiscoveryProto::ParseClassicGetIPReply`、`ParseClassicGetInfoReply` | `discovery::classic::handle_reply(&[u8], &mut Vec<Instance>) -> Result<Option<u32>, DiscoveryError>` | 返回需要发 `GetInfo` 的新序列号；按 `MsgId` 分派 |
+| `ClassicDiscoveryProto::ParseClassicGetIPReply`、`ParseClassicGetInfoReply` | `discovery::classic::parse_reply(&[u8]) -> Result<Reply, discovery::DecodeError>` | 纯解析，按 `MsgId` 分派：`Reply::Ip`（序列号与经典实例）或 `Reply::Info`（版本与端口）；按序列号去重、合并由 `discover_with_classic` 完成 |
 | `GoPxLDiscoveryProto` / `ClassicDiscoveryProto` 的 `ConstructReceiver`、`ConstructSender`、`Instance`、`GoPxlInstances` / `ClassicInstances` | 不提供 | `discover` 内部的 socket 与结果列表 |
 | `GoInstance::Get*`、`Set*` | `discovery::Instance` 的字段 | 地址是 `Option<Ipv4Addr>`；`serial_number`、`hmi_status` 是 `Option`；另有 `classic`、`truncated` |
 | — | `Instance::control_addr` | 控制通道地址；经典设备、被另一台 PC 控制或未报告端口的实例为 `None` |
@@ -184,16 +184,16 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoNotificationType` | `control::EventType` | 含 `Other(String)` |
 | 流状态字符串（`streaming` / `complete` / `abort`） | `control::StreamState` | 含 `Other(String)` |
 | `kStatus`（.NET 的 `GoStatus`） | `control::Status(i32)` 与全部常量（含 −975 `OVERHEAT`） | 表外的值原样保留 |
-| `GoCtrlChannel::ReadErrorType` | `frame::FrameError`、`control::InboundError` |  |
+| `GoCtrlChannel::ReadErrorType` | `frame::FrameError`、`control::DecodeError` |  |
 | `SetDisconnectHandler` 通知的断开 | `DisconnectReason`：`Closed`、`Eof`、`Read`、`Write`、`Decode` | 所有挂起的请求以同一个 `Arc` 原因失败；流连接与 GDP 连接的断开也用它表示 |
 | `GoChannelError`、`GoRequestError`（.NET 的 `GoChannelException`、`GoRequestException`） | `Error`：`Connect`、`Timeout`、`Disconnected`、`Request(Box<RequestError>)`、`Payload`、`Validation`、`InvalidArgument`；`RequestError` 携带方法、路径与完整的 `Response` | `Display` 带第一条 `payload.errors` 的说明；`status` 为 OK 时 `payload.errors` 不升级为错误；`Payload` 是 `System`、`Resource::get` 或 `create_child` 要读取的字段缺失或无法反序列化，`reason` 是 `"missing"` 或 serde 的说明；`Validation` 见 `GoResourceValidationError` |
 | `GoSystem::State` | `RunState`：`Ready`、`Running`、`Conflict`、`Other(i64)` | 0、1、2 与表外的值 |
 | `GoTransaction` | `control::Transaction` |  |
 | `GoNotificationHandler`、`NotificationCallback` 收到的通知 | `control::Notice`：`Event(Arc<Notification>)`、`Lagged(u64)` | 一条通知投递给多个订阅时共享；`Lagged` 是在此之前丢掉的条数 |
-| `GoStreamHandler` 收到的 `GoStreamResponse` | `control::StreamMessage`（`StreamHandle::recv_timeout` 取出） | 结束消息照常取出：`state` 为 `Complete` / `Abort`，`status` 为结束原因；`/dataSources` 的数据可能紧跟在结束消息之后 |
+| `GoStreamHandler` 收到的 `GoStreamResponse` | `control::StreamMessage`（`StreamHandle::recv` 取出） | 结束消息照常取出：`state` 为 `Complete` / `Abort`，`status` 为结束原因；`/dataSources` 的数据可能紧跟在结束消息之后 |
 | `GoDataSet` | `Vec<gdp::Message>` | 以 `is_last_msg` 的消息结束 |
 | `ReceiveDataSync` 的超时与不完整 | `gdp::RecvError`：`Timeout`、`Incomplete { messages }`、`Disconnected` |  |
-| 服务端的订阅表达式 | `control::SubscriptionExpr`、`control::SubExprError` | 规则见 `SubscriptionExpr` 的文档，正则由 regex-lite 编译 |
+| 服务端的订阅表达式 | `control::SubscriptionExpr`、`control::SubscriptionExprError` | 规则见 `SubscriptionExpr` 的文档，正则由 regex-lite 编译 |
 | `_schema`（基于 JSON Schema Draft 2019-09 的方言） | `Value` | 注解（`unit`、`visibility`、`extendedType` …）直接读取 |
 | `GoResourceValidationError::Errors()` | `Vec<String>` | 每个关键字一条（`maximum 10`） |
 | `GoRelationType` | `resource::rel`：`ITEM`、`SCANNER`、`SUB_TASK`、`CONTENT`、`COMMAND`、`ACTION` | `GoResource::DEFAULT_RELATION_TYPE` 即 `ITEM`；方法显式传入 rel |
@@ -214,8 +214,8 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoGraphics` 的 `GoPointSet`、`GoLineSet`、`GoRegion`、`GoPlane`、`GoRay`、`GoLabel`、`GoPosition` | `gdp::PointSet`、`LineSet`、`Region`、`Plane`、`Ray`、`Label`、`Position` |  |
 | 以 `k64F_NULL` 表示的缺失字段 | `Option` |  |
 | `GoInstance` | `discovery::Instance` |  |
-| 发现报文（`DiscoveryBroadcastHeader`、`DiscoveryServerHeader`、`ClassicDiscoveryGetIPCommand`、`ClassicDiscoveryGetIPReply`、`ClassicDiscoveryGetInfoReply`）与 Announce 的 JSON | `discovery` 的编解码函数与 `Instance` 字段 | 整数小端；经典回复中的 IPv4 地址按网络字节序 |
-| 发现报文的解析错误 | `discovery::DiscoveryError` | `Command` 表示收到的是客户端命令（含自己的回环） |
+| 发现报文（`DiscoveryBroadcastHeader`、`DiscoveryServerHeader`、`ClassicDiscoveryGetIPCommand`、`ClassicDiscoveryGetIPReply`、`ClassicDiscoveryGetInfoReply`）与 Announce 的 JSON | `discovery` 的编解码函数、`Instance` 字段与 `classic::Reply` | 整数小端；经典回复中的 IPv4 地址按网络字节序 |
+| 发现报文的解析错误 | `discovery::DecodeError` | `Command` 表示收到的是客户端命令（含自己的回环） |
 
 ## 许可
 

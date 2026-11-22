@@ -1,4 +1,4 @@
-//! 订阅表达式的匹配：按服务端的规则判断一条通知是否属于某个订阅（`GoApi::SubscriptionExpression`）。
+//! 订阅表达式的匹配：按服务端的规则判断一条通知是否属于某个订阅。
 //!
 //! 服务端为每个表达式生成两个 ECMAScript 正则，对通知的路径做整串匹配：
 //! - R（`created`、`updated`、`deleted` 与未知事件）：转义 `. : + $`；`**` → `*` → `.*`，所以 `*` 跨越 `/`；
@@ -7,7 +7,7 @@
 //!   路径的每一级祖先（根除外）；转义与通配同 R，但 `?` 不转换，是正则量词。另外，`/` 上的 `embeddedUpdated`
 //!   投给每个订阅。
 //!
-//! 本地逐字移植服务端的变换，再用 regex-lite 编译，订阅收到的通知因此与服务端投递的一致。
+//! 本地按同样的步骤生成正则源串，再用 regex-lite 编译，订阅收到的通知因此与服务端投递的一致。
 
 use std::borrow::Cow;
 
@@ -26,7 +26,7 @@ pub struct SubscriptionExpr {
 /// [`SubscriptionExpr::new`] 的错误：表达式含正则元字符或 NUL，或生成的正则无法编译。携带原表达式。
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("unsupported subscription expression {0:?}")]
-pub struct SubExprError(pub String);
+pub struct SubscriptionExprError(pub String);
 
 impl SubscriptionExpr {
     /// 编译表达式。
@@ -36,8 +36,8 @@ impl SubscriptionExpr {
     /// `(?R)` 让 `.` 与 ECMAScript 一样不匹配 `\r`、`\n`，再按字节匹配，结果与服务端相同。含 NUL（服务端在 NUL
     /// 处截断表达式）、生成的正则无法编译（例如 `?`）或超过 regex-lite 的嵌套上限（约 16 级 `/`，已知的资源路径
     /// 不超过 10 级）时同样报错。叠加的量词（`/a???`）照常编译，部分服务端平台会拒绝这种表达式。
-    pub fn new(text: &str) -> Result<Self, SubExprError> {
-        let error = || SubExprError(text.to_owned());
+    pub fn new(text: &str) -> Result<Self, SubscriptionExprError> {
+        let error = || SubscriptionExprError(text.to_owned());
         if text.contains(['|', '(', ')', '[', ']', '{', '}', '^', '\\', '\0']) {
             return Err(error());
         }
@@ -56,7 +56,7 @@ impl SubscriptionExpr {
         &self.text
     }
 
-    /// 服务端是否会因为这个订阅投递该事件（`AsyncChannel::IsSubscribed`；服务端只按这一规则投递是
+    /// 服务端是否会因为这个订阅投递该事件（服务端只按这一规则投递是
     /// [协议假设 S2](crate::docs::assumptions)）。
     pub fn delivers(&self, event: &EventType, path: &str) -> bool {
         let bytes = bytes(path);
@@ -78,7 +78,7 @@ fn bytes(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// R 的正则源串（`WildcardToRegex`）。服务端的 `FindAndReplaceAll` 从替换文本之后继续查找，等价于 `str::replace`。
+/// R 的正则源串。各步替换都从替换文本之后继续查找，即 `str::replace`。
 fn match_source(text: &str) -> String {
     let source = wildcards(&escape(text)).replace('?', ".");
     match source.strip_suffix("/.*") {
@@ -87,7 +87,7 @@ fn match_source(text: &str) -> String {
     }
 }
 
-/// E 的正则源串（`WildcardToRegexEmbedded`）：不以 `/` 开头的表达式不加分组。
+/// E 的正则源串：不以 `/` 开头的表达式不加分组。
 fn embedded_source(text: &str) -> String {
     let nested = if text.starts_with('/') {
         let levels = text.matches('/').count();
@@ -98,7 +98,7 @@ fn embedded_source(text: &str) -> String {
     wildcards(&escape(&nested))
 }
 
-/// 转义服务端会转义的四个字符（`EscapeRegexHelper`），其余元字符由 [`SubscriptionExpr::new`] 拒绝。
+/// 转义服务端会转义的四个字符，其余元字符由 [`SubscriptionExpr::new`] 拒绝。
 fn escape(text: &str) -> String {
     text.replace('.', r"\.")
         .replace(':', r"\:")
@@ -106,7 +106,60 @@ fn escape(text: &str) -> String {
         .replace('$', r"\$")
 }
 
-/// `**` → `*` → `.*`（`ConvertRegexWildCards`）。
+/// `**` → `*` → `.*`。
 fn wildcards(text: &str) -> String {
     text.replace("**", "*").replace('*', ".*")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SubscriptionExpr;
+    use crate::control::EventType;
+
+    // 算法约定（模块文档的 R 与 E）：`*` 跨越 `/`，结尾的 `/*` 也匹配路径本身；R 的 `?` 是一个字节，E 的 `?` 是
+    // 量词；`. : + $` 按字面匹配；E 匹配表达式路径的每一级祖先，`/` 上的 embeddedUpdated 投给每个订阅；匹配按
+    // 字节；正则元字符、NUL 与无法编译的表达式被拒绝。规则错了订阅会静默漏收或多收通知。
+    #[test]
+    fn delivery_follows_the_two_regexes() {
+        let embedded = EventType::EmbeddedUpdated;
+        let cases = [
+            ("/tools/*", EventType::Created, "/tools", true),
+            ("/tools/*", EventType::Deleted, "/tools/a/b", true),
+            ("/tools/*", EventType::Updated, "/toolsx", false),
+            ("/tools/**", EventType::Updated, "/tools/a", true),
+            ("/system", EventType::Updated, "/system", true),
+            (
+                "/system",
+                EventType::Other("x".to_owned()),
+                "/system/a",
+                false,
+            ),
+            ("/a?", EventType::Updated, "/ab", true),
+            ("/a?", EventType::Updated, "/a", false),
+            ("/a.b:c+d$", EventType::Updated, "/a.b:c+d$", true),
+            ("/a.b", EventType::Updated, "/axb", false),
+            ("/?", EventType::Updated, "/é", false),
+            ("/??", EventType::Updated, "/é", true),
+            ("/a/b/c", embedded.clone(), "/a", true),
+            ("/a/b/c", embedded.clone(), "/a/b", true),
+            ("/a/b/c", embedded.clone(), "/a/b/c", true),
+            ("/a/b/c", embedded.clone(), "/a/b/c/d", false),
+            ("/a/b/c", embedded.clone(), "/x", false),
+            ("/a/b/c", embedded.clone(), "/", true),
+            ("/a/b/c", EventType::Updated, "/a", false),
+            ("/ab?", embedded.clone(), "/a", true),
+            ("/ab?", embedded, "/abc", false),
+        ];
+        for (text, event, path, expected) in cases {
+            let expr = SubscriptionExpr::new(text).unwrap();
+            assert_eq!(
+                expr.delivers(&event, path),
+                expected,
+                "{text} {event:?} {path}"
+            );
+        }
+        for rejected in ["/a|b", "/a(b", "/[a]", r"/a\b", "/a\0", "?"] {
+            assert!(SubscriptionExpr::new(rejected).is_err(), "{rejected:?}");
+        }
+    }
 }

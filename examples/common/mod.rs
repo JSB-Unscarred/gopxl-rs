@@ -2,7 +2,8 @@
 //!
 //! 每个示例以 `mod common;` 引入；设备地址取自环境变量 `GOPXL_IP`（`IP` 或 `IP:端口`），未设置时先发现。
 //! Accelerated 传感器由另一台 PC 上的 GoPxL 控制，这时要连接控制方的地址（示例在控制方 PC 上运行时通常是
-//! `127.0.0.1`）。换引擎（例如共焦线的 `LMIConfocalLineProfiler`）时只改这里的 ID，路径常量与示例的其他路径、
+//! `127.0.0.1`）。换引擎时只改这里的 ID（`LMIConfocalLineProfiler` 共焦线 G4 / G5、`LMIFringeSnapshot` 快照 G3、
+//! `LMIStereoVisionCompact` 立体视觉 G71xx、`LMIStereoVision` 立体视觉 G75xx），路径常量与示例的其他路径、
 //! 数据源都由它拼出。
 
 #![allow(dead_code, reason = "每个示例只用到其中一部分")]
@@ -120,7 +121,7 @@ pub const IMAGE_FILE: &str = "ImageOutput.bmp";
 pub const NULL: i16 = i16::MIN;
 
 /// 发现的等待时长。
-pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(3);
+pub const DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 连接 `GOPXL_IP`；未设置时用 [`discover_one`] 找到的实例。
 pub async fn connect() -> Result<System> {
@@ -237,6 +238,16 @@ pub async fn read_at(client: &Client, path: &str, pointer: &str) -> Result<Value
         .pointer(pointer)
         .ok_or_else(|| format!("{path} has no {pointer}"))?;
     Ok(value.clone())
+}
+
+/// 集合 `path` 各条目的资源路径：载荷 `_embedded.item` 数组中每个条目的 `_links.self.href`。
+pub async fn item_paths(client: &Client, path: &str) -> Result<Vec<String>> {
+    let payload = client.read(path).await?.payload;
+    let items = payload["_embedded"]["item"].as_array().unwrap_or_default();
+    let paths = items
+        .iter()
+        .filter_map(|item| item.pointer("/_links/self/href")?.as_str());
+    Ok(paths.map(str::to_owned).collect())
 }
 
 /// 读 `/replay/playback`，打印并返回用的是否是回放数据。
@@ -369,6 +380,7 @@ pub fn print_cas(kind: &str, cas: &Cas) {
     } else {
         println!("Arrayed");
         println!("\tCount: {}", cas.array_count);
+        println!("\tDimensions: {:?}", cas.array_dims);
         println!("\tIndex: {}", cas.array_index);
     }
 }

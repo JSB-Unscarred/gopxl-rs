@@ -17,9 +17,6 @@
 //!   `created` / `updated` / `deleted` 用 R，`embeddedUpdated` 用 E。`SubscriptionExpr::delivers` 按同一规则把通知
 //!   分给本地订阅。推翻时按观察到的规则修改 `delivers`。手动：`subscribe("/tools")` 后新建 tool，线上出现
 //!   `created /tools/<id>` 而订阅取不到即推翻。
-//! - **S3** `sub <路径>/*` 的 `*` 是通配，投递路径本身与全部后代；`unSub` 只删除文本相同的那一条。依赖它的是
-//!   `Resource::subscribe`。推翻时改为订阅精确路径。手动：一条连接订阅资源，另一条连接修改它，前者的
-//!   `has_remote_changes()` 应变为 `true`。
 //!
 //! 流与文件传输：
 //!
@@ -38,9 +35,7 @@
 //!
 //! GDP：
 //!
-//! - **G1** GoPxL 1.5 的 Label 段在位置之后带 `i32` 对齐与 `u32` 颜色（手册）。依赖它的是 `Label::alignment`、
-//!   `color`。推翻时删掉这两个字段或按抓包修正。手动：检查标签段长，以及颜色是否与 GoPxL 界面一致。
-//! - **G2** 单条 GDP 消息不超过 1 GiB（32 位平台 256 MiB）。依赖它的是各连接共用的帧长度上限：超出即报
+//! - **G1** 单条 GDP 消息不超过 1 GiB（32 位平台 256 MiB）。依赖它的是各连接共用的帧长度上限：超出即报
 //!   `FrameError::Length` 并断开。推翻时放宽上限。示例：`receive_surface` 接收超大表面时 `receive` 返回
 //!   `Disconnected`。
 //!
@@ -53,10 +48,6 @@
 //!
 //! 资源：
 //!
-//! - **R1** `expandLevel` 不为 0 时，`_embedded` 的每个条目都是完整的读结果，下一层的层级为 −1 → −1、n → n − 1。
-//!   依赖它的是 `Resource::children` 把条目直接放进子资源的缓存。推翻时只缓存含 `_links` 以外键的条目。示例：
-//!   `resource_commands` 的作业文件一节报 `response payload has no valid "/jobName"`。
-//! - **R2** `create` 的响应带新资源的 `path` 或 `_links.self.href`，形如 `/tools/<id>`，末段即数据源 ID 中的工具 ID
-//!   （手册）。依赖它的是 `Resource::create_child`、`configure_tool` 与 `resource_configure_tool`。推翻时按响应形态
-//!   修改 `create_child`，示例改读输出的 `dataSourceId`。示例：`resource_configure_tool` 报 `Payload`，或之后收不到
-//!   测量值。
+//! - **R1** 工具的资源路径形如 `/tools/<id>`，末段即数据源 ID `tools:<id>:outputs:<输出>` 中的工具 ID（手册）。
+//!   依赖它的是 `configure_tool` 示例。推翻时示例改读输出的 `dataSourceId`。示例：`configure_tool` 之后
+//!   `receive_measurement` 收不到测量值。

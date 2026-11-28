@@ -1,7 +1,7 @@
 //! 连接层的进程内测试：回环地址上的 `TcpListener` 扮演服务端，脚本在自己的线程里按控制通道的帧格式（长度、载荷
 //! 类型 `0xB000` 与 MessagePack 消息体）收发请求与响应，客户端跑在 tokio 的测试运行时上。只钉住本 crate 自己的任务
 //! 与所有权约定（超时请求在等待队列中的位置保留、断开连接只执行一次、Drop 不阻塞、订阅的本地引用计数、流的早到
-//! 消息、资源缓存失效、GDP 组装数据集）；协议事实留给真机上的示例验证。
+//! 消息、GDP 组装数据集）；协议事实留给真机上的示例验证。
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use gopxl::control::{Connection, Notice, StreamState};
 use gopxl::gdp::{self, Body, RecvError};
-use gopxl::resource::Resource;
 use gopxl::value::msgpack;
 use gopxl::{DisconnectReason, Error, Value};
 use tokio::sync::mpsc;
@@ -306,50 +305,6 @@ async fn stream_delivers_early_data_after_the_reply_in_order() {
     assert_eq!(stream.recv().await.unwrap().payload, Value::from(2));
     assert_eq!(stream.recv().await.unwrap().state, StreamState::Complete);
     drop(stream);
-    drop(connection);
-    server.finish();
-}
-
-// 资源缓存按连接的写计数失效：命中缓存时不发请求；同一连接上的变更请求、订阅本身、订阅收到的通知都使下一次读取
-// 重新向服务端请求；unsubscribe 写出 unSub。
-#[tokio::test]
-async fn resource_cache_expires_on_writes_and_notices() {
-    let server = Server::start(|listener| {
-        let mut conn = accept(listener);
-        let read = expect_request(&mut conn, "read", "/x");
-        assert_eq!(read["args"]["expandLevel"], Value::from(0));
-        write_message(&mut conn, &response(json(r#"{"v":1}"#)));
-        // 第二次读命中缓存：下一帧已经是 update。
-        expect_request(&mut conn, "update", "/y");
-        write_message(&mut conn, &response(Value::Nil));
-        expect_request(&mut conn, "read", "/x");
-        write_message(&mut conn, &response(json(r#"{"v":2}"#)));
-        expect_request(&mut conn, "sub", "/x/*");
-        write_message(&mut conn, &response(Value::Nil));
-        expect_request(&mut conn, "read", "/x");
-        // 通知排在应答之前到达：刚读到的数据可能已过期，下一次访问重读。
-        write_message(&mut conn, &notification("/x/child"));
-        write_message(&mut conn, &response(json(r#"{"v":3}"#)));
-        expect_request(&mut conn, "read", "/x");
-        write_message(&mut conn, &response(json(r#"{"v":4}"#)));
-        expect_request(&mut conn, "unSub", "/x/*");
-        wait_for_close(&mut conn);
-    });
-    let connection = Connection::connect(server.addr).await.unwrap();
-    let client = connection.client();
-    let mut resource = Resource::new(client.clone(), "/x");
-    assert_eq!(resource.get::<i64>("/v").await.unwrap(), 1);
-    assert_eq!(resource.get::<i64>("/v").await.unwrap(), 1);
-    assert!(!resource.has_remote_changes());
-    client.update("/y", Value::object()).await.unwrap();
-    assert!(resource.has_remote_changes());
-    assert_eq!(resource.get::<i64>("/v").await.unwrap(), 2);
-    resource.subscribe().await.unwrap();
-    assert_eq!(resource.get::<i64>("/v").await.unwrap(), 3);
-    assert!(resource.has_remote_changes());
-    assert_eq!(resource.get::<i64>("/v").await.unwrap(), 4);
-    resource.unsubscribe().await.unwrap();
-    drop(resource);
     drop(connection);
     server.finish();
 }

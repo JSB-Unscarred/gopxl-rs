@@ -9,8 +9,7 @@
 //! - 连接：tokio 任务与 socket。主连接 [`Connection`](crate::control::Connection) / [`Client`](crate::control::Client)、
 //!   流连接 [`StreamHandle`](crate::control::StreamHandle)、文件传输连接 [`Client::transfer`](crate::control::Client::transfer)、
 //!   GDP 连接 [`gdp::Client`](crate::gdp::Client)、UDP 发现 [`discover`](crate::discovery::discover)。
-//! - 设备与资源：[`System`](crate::System) 代表一台设备，拥有主连接；[`Resource`](crate::resource::Resource) 封装一个
-//!   资源路径，带读缓存、schema 校验与订阅。
+//! - 设备：[`System`](crate::System) 代表一台设备，拥有主连接，把启停、快速编辑、GDP 端口等常用操作包装成方法。
 //!
 //! 所有 I/O 都是 `async fn`，在调用方的 tokio 运行时上执行。
 //!
@@ -36,10 +35,6 @@
 //! 发现：每个 IPv4 网卡一个发送 socket，在 0、300、1000 ms 广播 Discover；接收 socket 收 Announce，`select!` 直到
 //! 超时；开启经典协议时另有 3220 端口的一对收发。
 //!
-//! 资源：每条主连接有一个写计数，`create` / `update` / `delete` / `call` 在写锁内加一，文件传输在完成后加一。
-//! [`data`](crate::resource::Resource::data) 在写计数变了、连接断开或订阅队列有通知时丢弃缓存，缓存为空时 `read`；
-//! [`update`](crate::resource::Resource::update) 开启校验时先按 `_schema` 逐值校验，再发补丁。
-//!
 //! ## 所有权
 //!
 //! - `Connection` 唯一拥有主连接，不 `Clone`；`Client` 是 `Arc` 句柄，可 clone、可移到别的任务，不让连接存活。
@@ -50,7 +45,6 @@
 //!   [`unsubscribe`](crate::control::Subscription::unsubscribe) 或 Drop 时从订阅表注销；同一表达式的最后一个本地订阅
 //!   写出 `unSub`（Drop 时交给一个 task）。
 //! - [`Transaction`](crate::control::Transaction) 持 `Client` 克隆与请求，`.await` 时才写出。
-//! - `Resource` 由调用方唯一拥有：持 `Client`、数据与 schema 缓存、可选的 `Subscription`。
 //! - `FrameReader` 切出的帧独占内存；解码得到的 `Value::Bin` 与 GDP 字节切片引用所在的帧，多字节数组解码为自有的
 //!   `Vec`。`Value` 是值语义，`Clone` 深拷贝（`Bin` 只加引用计数）。
 //!
@@ -64,7 +58,7 @@
 //! ## 超时
 //!
 //! 建立控制连接 1 s、GDP 连接 5 s；应答默认 3 s（[`Transaction::timeout`](crate::control::Transaction::timeout)），`sub`
-//! 与 `stream` 的应答 5 s，`Resource` 5 s，`System` 15 s；写出每 64 KiB 块 10 s；读不设超时，文件传输连接按连续无
+//! 与 `stream` 的应答 5 s，`System` 15 s；写出每 64 KiB 块 10 s；读不设超时，文件传输连接按连续无
 //! 数据的时长；keepalive 空闲 30 s 后每 10 s 探测。
 //!
 //! ## 错误
@@ -76,7 +70,7 @@
 //!   [`control::DecodeError`](crate::control::DecodeError)、[`gdp::DecodeError`](crate::gdp::DecodeError)、
 //!   [`discovery::DecodeError`](crate::discovery::DecodeError)、
 //!   [`SubscriptionExprError`](crate::control::SubscriptionExprError)。
-//! - 连接、`System` 与 `Resource`：[`Error`](crate::Error)、[`DisconnectReason`](crate::DisconnectReason)、
+//! - 连接与 `System`：[`Error`](crate::Error)、[`DisconnectReason`](crate::DisconnectReason)、
 //!   [`gdp::RecvError`](crate::gdp::RecvError)。
 //! - 值的读取（`pointer`、`Index`、`as_*`）不报错，返回 `Option` 或 `&Value::Nil`；
 //!   [`schema::validate`](crate::schema::validate) 返回被违反的关键字列表，空表即通过。

@@ -9,9 +9,9 @@ LMI GoPxL（Gocator 3D 传感器平台）客户端 SDK 的 Rust 实现（非官�
 
 | 项 | 版本 | 说明 |
 | --- | --- | --- |
-| 目标服务端 | GoPxL 1.5 | 传感器固件或 GoPxL PC 应用 |
+| 目标服务端 | GoPxL 1.6 | 传感器固件或 GoPxL PC 应用 |
 | 协议 | REST API 9.0.0 | 控制通道的协议版本 |
-| 对照的官方 SDK | 8.5.62.52 | 随 GoPxL 1.5 发布的 C++ GoPxLSdk 与 .NET GoPxLSdkNet 的版本号 |
+| 对照的官方 SDK | 8.6.38.2 | 随 GoPxL 1.6 发布的 GoPxL SDK 的版本号 |
 
 ## 环境
 
@@ -38,12 +38,12 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `ReceiveImage`、`Receive2dImage`、`Acquire2dImage` | `receive_image`、`receive_2d_image`、`acquire_2d_image` |
 | `ReceiveMetrics` | `receive_metrics` |
 | `SaveJob`、`BackupRestore`、`ReplayData`、`SystemUpgrade` | `save_job`、`backup_restore`、`replay_data`、`system_upgrade` |
-| `ResourceCommands`、`ResourceConfigureSensor`、`ResourceConfigureTool`、`ResourceSchema`、`ResourceSubscriptions`（`ResourceApi`） | `resource_commands`、`resource_configure_sensor`、`resource_configure_tool`、`resource_schema`、`resource_subscriptions` |
+| `ResourceApi` 下的 `*V2` 示例（用 `GoResource` 重写的同名示例） | 不提供，见接口表的 `GoResource` 一行 |
 
 ## 已实现的接口
 
-左列是官方 SDK（8.5.62.52）的公共接口，C++ 与 .NET 的同名接口归入同一行；说明列只写本 crate 的行为。连接层与
-`System`、`Resource` 的方法都是 `async fn`，表中的签名省略 `async` 与 `.await`。
+左列是官方 SDK（8.6.38.2）的公共接口，C++ 与 .NET 的同名接口归入同一行；说明列只写本 crate 的行为。连接层与
+`System` 的方法都是 `async fn`，表中的签名省略 `async` 与 `.await`。
 
 | SDK 接口 | Rust 接口 | 说明 |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoSystem::GdpPort` | `System::gdp_port() -> Result<u16>` | 读 `/controls/gocator` 的 `serverPort`，超时 15 s；不在 `u16` 内时报 `Error::Payload` |
 | — | `System::gdp() -> Result<gdp::Client>` | 连接 GDP 服务端：地址同主连接，端口取 `gdp_port`，超时 5 s |
 | `GoSystem::SensorPath` | `System::sensor_path(&str) -> Result<Option<String>>` | 逐层读取引擎、扫描器、传感器并比较字符串 `serialNumber`；找不到时为 `None` |
-| `ApiVersion`、`ReleaseVersion` | `API_VERSION`（`"9.0.0"`）、`RELEASE_VERSION`（`"1.5"`） |  |
+| `ApiVersion`、`ReleaseVersion` | `API_VERSION`（`"9.0.0"`）、`RELEASE_VERSION`（`"1.6"`） |  |
 | `BuildVersion`、`BuildVersionNumber`、`GO_PXL_SDK_*` 版本数字常量（.NET 的 `Sdk*Constants`） | 不提供 | crate 版本由 Cargo 给出 |
 | `GoGdpClient::Connect`、`Close`（.NET 的 `Dispose`） | `gdp::Client::connect(SocketAddr) -> Result<gdp::Client>`；drop | 超时 5 s；读任务逐条解码；从不写 socket |
 | `GoGdpClient::ReceiveDataSync`、`DataSet`、`ReceiveDataAsync` | `gdp::Client::receive(&mut self, Duration) -> Result<Vec<Message>, RecvError>` | 按 `cas.is_last_msg` 组装数据集；整个调用共用一个截止时间；区分 `Timeout` 与 `Incomplete`，已收到的消息保留到下一次；异步接收即在自己的任务里循环；本地只缓冲 4 条，不读时暂停读取，服务端随之放慢；消息头或 CAS 坏掉的消息丢弃 |
@@ -107,46 +107,13 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `GoRestClient::Sub` 表达式的匹配规则 | `control::SubscriptionExpr::new(&str) -> Result<SubscriptionExpr, SubscriptionExprError>`、`delivers(&EventType, &str) -> bool`、`text()` | 按服务端的规则：`*` 跨越 `/`，`/a/*` 也匹配 `/a`，`embeddedUpdated` 匹配祖先；按字节匹配，`.` 不匹配 `\r`、`\n`；拒绝正则元字符 `\| ( ) [ ] { } ^ \` 与 NUL，生成的正则无法编译时同样报错 |
 | `GoSchemaValidator::SchemaForPath` | `schema::schema_for_path(&Value, &str) -> Option<&Value>` | 路径不在 schema 中时为 `None`；路径与 `Value::pointer` 同一语法（`/` 是键 `""`）；`type` 为可空数组时同样导航 |
 | `GoSchemaValidator::Validate` | `schema::validate(&Value, &Value) -> Vec<String>` | 每条是被违反的关键字与界限（`maximum 10`），空表即通过；`binary` 要求 `Bin`，支持可空类型数组，`enum` 的整数精确比较，空 `enum` 不约束，长度按字符计；`type: "null"` 只接受 `Nil` |
-| `GoSystem::Resource` | `System::resource(impl Into<String>) -> resource::Resource` | 开启写入前的校验；每次调用得到一个独立的 `Resource`，各有各的缓存 |
-| `GoResource::GoResource(client, uri)` | `Resource::new(Client, impl Into<String>) -> Resource` | 不发请求；超时 5 s、展开层级 0、不校验 |
-| `GoResource` 的拷贝构造与赋值 | 不提供 | 缓存与订阅只有一个所有者；需要第二个时 `Resource::new(r.client().clone(), r.path())` |
-| `GoResource::Uri` | `Resource::path() -> &str` |  |
-| `GoResource::SetTimeout`、`Timeout` | `Resource::set_timeout(Duration)`、`timeout()` | 默认 5 s |
-| `GoResource::SetExpandLevel`、`ExpandLevel` | `Resource::set_expand_level(i32)`、`expand_level()` | 设置时数据缓存失效，缓存总是按当前层级读到的 |
-| `GoResource::Data` | `Resource::data() -> Result<&Value>` | 缓存为空或过期时读服务端，读参数 `{expandLevel, includeSchema: false}`；同一连接上发出任一 `create` / `update` / `delete` / `call`（含文件传输）之后、订阅收到通知之后或连接断开之后，缓存过期；强制重读用 `invalidate()` 之后 `data()` |
-| `GoResource::GetBool`、`GetInt`、`GetInt64`、`GetFloat`、`GetDouble`、`GetString`、`GetObject`、`GetProp` | `Resource::get::<T: Deserialize>(&str) -> Result<T>`，例如 `get::<i64>(ptr)`、`get::<&str>(ptr)`、`get::<Value>(ptr)` 或 `#[derive(Deserialize)]` 的结构体 | 字段缺失或无法反序列化时为 `Error::Payload`，带原因；整数不截断浮点数、越界报错 |
-| `GoResource::InvalidateCache` | `Resource::invalidate()` | 丢弃数据与 schema 缓存 |
-| `GoResource::HasRemoteChanges` | `Resource::has_remote_changes() -> bool` | 下一次 `data` 是否读服务端；从未读取时也为 `true` |
-| `GoResource::SetBool`、`SetInt`、`SetInt64`、`SetFloat`、`SetDouble`、`SetString`、`SetProp` | `Resource::set(&str, impl Into<Value>) -> Result<()>` | 只含这一个值的 `update`，立即发送 |
-| `GoResource::SetJson`、`Update(payload)`；`ScopedUpdate`、`BeginUpdate`、`EndUpdate`、`Flush`、`GoUpdateScope` | `Resource::update(impl Into<Value>) -> Result<()>` | 多个修改用 `Value::set` 写进同一个补丁，一次发送；开启校验时补丁中对象以外的每个值按所在位置校验，判为不合格时先重读一次 schema 再判断（schema 随设备状态变化） |
-| `GoResource::CancelUpdate`、`IsUpdateCancelled`、`IsUpdateDeferred`、`DiscardPending`；`GoUpdateScope::Cancel` | 不提供 | 补丁在调用方手里，不发送即取消 |
-| `GoResource::Schema` | `Resource::schema() -> Result<&Value>` | 读参数 `{includeSchema: true}`，只更新 schema 缓存；响应不含 `_schema` 时为 `Nil` |
-| `GoResource::SchemaFor` | `schema::schema_for_path(resource.schema()?, &str)` | 不在 schema 中时为 `None` |
-| `GoResource::Validate` | `Resource::validate(&str, &Value) -> Result<Vec<String>>` | 空表即通过；不在 schema 中的位置不约束 |
-| `GoResource::EnableValidation`、`IsValidationEnabled` | `Resource::set_validation(bool)`、`validation_enabled()` | `System::resource` 得到的资源默认开启 |
-| `GoResource::Subscribe`、`Unsubscribe`、`IsSubscribed` | `Resource::subscribe() -> Result<()>`、`unsubscribe()`、`is_subscribed()` | 订阅 `<路径>/*`，收得到子项的 `created` / `deleted`；订阅时数据缓存失效；`extId=` 路径与不规范的路径（不以 `/` 开头、有空段）收不到通知（通知带规范路径）；取消订阅时先取空队列；取消订阅与 Drop 不等 `unSub` 的应答 |
-| `GoResource::Links`、`Embedded`、`CallArguments` | `data()?["_links"]`、`data()?["_embedded"]`、`data()?.pointer("/parameters")` |  |
-| `GoResource::ChildUris`、`ChildCount` | `Resource::child_paths(&str) -> Result<Vec<String>>` 及其长度 | rel 名见 `resource::rel`；rel 为单个对象时也读出 |
-| `GoResource::Children` | `Resource::children(&str) -> Result<Vec<Resource>>` | 子资源继承超时与校验设置；展开层级不为 0 时条目放进子资源的缓存，子资源的展开层级取下一层 |
-| `GoResource::Child` | `Resource::child(&str) -> Resource` | 不发请求；继承超时与校验设置 |
-| `GoResource::CreateChild` | `Resource::create_child(impl Into<Value>) -> Result<Resource>` | 新路径取响应的 `path`，其次取 `_links.self.href`，都缺失时为 `Error::Payload` |
-| `GoResource::Delete`、`DeleteChild` | `Resource::delete(self) -> Result<()>` | 消耗资源；`notFound` 也算成功；子项用 `children` 得到的资源，或对 `child_paths` 的绝对路径 `Resource::new` 后删除 |
-| `GoResource::DeleteAllChildren` | 对 `children(rel)?` 逐个 `delete()` |  |
-| `GoResource::Call`、`CallCommand`、`CallAction` | `Resource::call(impl Into<Value>)`、`command(&str, impl Into<Value>)`、`action(&str, impl Into<Value>)`，均返回 `Transaction` | 超时为资源的超时，`Transaction::timeout` 可改；`notFound` 只作为错误返回，资源照常可用 |
-| `GoResource::CommandNames`、`ActionNames` | `Resource::command_names()`、`action_names() -> Result<Vec<String>>` | 动作同时读 `go:action` 与 `go:actions`（手册中传感器的例子用复数） |
-| `GoResource::Read`、`Read(args)`、`Update(payload, args)` | `Resource::client()` 的 `send(Request)` | 带任意参数的请求不进缓存 |
-| `GoResource::IsDeleted`、`IsManaged`；`SetAutoFetchSchema`、`AutoFetchSchema`、`SetAutoInvalidation`、`AutoInvalidation` | 不提供 | 删除之后资源已被消耗，别处删除时下一次读取返回 `notFound`；schema 单独读取并缓存；自身的写入总是使缓存过期 |
-| `GoResourceManager::GetOrCreate`、`SetAutoValidation`、`AutoValidation` | `System::resource`（开启校验）、`Resource::new`（不校验） | 同一路径的多个 `Resource` 各有缓存，写入与通知让它们一起过期 |
-| `GoResourceManager::SetAutoSubscribe`、`SubscribeAll`、`UnsubscribeAll`、`EnableValidationAll`、`DisableValidationAll`、`InvalidateAll`、`Remove`、`Cleanup`；`GoSystem::ResourceManager` | 不提供 | 资源由调用方拥有：对自己持有的资源逐个调用 `subscribe`、`set_validation`、`invalidate`，不再需要时 drop |
-| `GoResourceManager::ResetConnectionState` | 不提供 | 连接断开后缓存自动过期；重建 `System` 与资源即重连 |
-| `GoResourceManager::SetSubscriptionOptimizedInvalidation`、`SubscriptionOptimizedInvalidation` | 不提供 | 已订阅的资源同样在写入后过期，订阅只用于发现其他客户端与设备自身的修改，写入之后读到的是新数据 |
-| `GoResourceManager::Client` | `Resource::client() -> &Client` |  |
+| `GoResource`、`GoResourceManager`、`GoUpdateScope`；`GoSystem::Resource`、`ResourceManager` | 不提供 | 用 `Client` 的 `read`、`update`、`create`、`delete`、`call` 与 `subscribe`；子项的路径在读结果的 `_embedded.item[]._links.self.href`，命令与动作的路径是 `<路径>/commands/<名字>`、`<路径>/actions/<名字>`；写入前的校验用 `schema::validate` |
 | `GO_PXL_SDK_DEFAULT_CONTROL_PORT`、`GO_PXL_SDK_DEFAULT_GDP_SERVER_PORT`、`GO_PXL_SDK_DEFAULT_TCP_TIMEOUT_MILLISECONDS` | `control::DEFAULT_PORT`、`gdp::DEFAULT_PORT`；建立 TCP 连接的 1 s 超时（`Connection::connect`、开流与文件传输） | 3600、3601、1000 ms |
 | `GO_PXL_SDK_DEFAULT_WEB_PORT`、`GO_PXL_SDK_MILLISECONDS_TO_MICROSECONDS_CONVERSION`、发现的 `MAX_MESSAGE_SIZE` 等常量；`GoNotificationType::ToString`、`GoResponseType::ToString`；`Byte`、`ByteArray`、`SerialNum`、`ResourcePath` 别名 | 不提供 | 协议不用 web 端口（实例的见 `Instance::web_port`）；超时用 `Duration`；枚举有 `Debug`；别名即 `u8`、`Vec<u8>`、`String` |
 | `GoGdpMsg::Deserialize`；`GoGdpClient` 的消息分派 | `gdp::decode_message(Bytes) -> Result<Message, gdp::DecodeError>` | 每条消息都解析 CAS；CAS 之后坏掉时为 `Body::Invalid` |
 | — | `gdp::decode_all(Bytes) -> Result<Vec<Message>, gdp::DecodeError>` | 解码控制通道 `/dataSources` 流的 `bin` |
 | `GoGdpMsg::Type` | `gdp::Message` 的 `ty`、`body`（`Body`）字段 |  |
-| `GoGdpMsg::DataSourceId`、`StampSourceId`、`SpaceType`、`HasTransform`、`Transform`、`HasBoundingBox`、`BoundingBox`、`ArrayedCount`、`ArrayedIndex`、`DataSetId`、`IsLastMsg`、`GdpId` | `gdp::Cas` 的字段 | 变换与包围盒是 `Option`；`gdp_id` 在旧服务端的短 CAS 或 0xFFFF 时为 `None` |
+| `GoGdpMsg::DataSourceId`、`StampSourceId`、`SpaceType`、`HasTransform`、`Transform`、`HasBoundingBox`、`BoundingBox`、`ArrayedCount`、`ArrayedIndex`、`ArrayedRank`、`ArrayedDims`、`DataSetId`、`IsLastMsg`、`GdpId` | `gdp::Cas` 的字段 | 变换与包围盒是 `Option`；`gdp_id` 在旧服务端的短 CAS 或 0xFFFF 时为 `None`；`ArrayedRank` 即 `array_dims.len()`，旧服务端的 CAS 不含维度时 `array_dims` 为 `[array_count]` |
 | `GoGdpNull::ErrorStatus` | `Body::Null(Status)` |  |
 | `GoGdpStamp` 的 getter | `gdp::Stamp` 的字段 | `Timestamp` 为 `timestamp` |
 | `GoGdpProfileBase`、`GoGdpProfileUniform`、`GoGdpProfilePointCloud` 的 getter | `gdp::ProfileAttrs`、`UniformProfile`、`ProfilePointCloud` 的字段 | `Resolution` / `Offset` 拆成 `x_scale`、`z_offset` 等；`Width`、`IntensityWidth` 即点数组与强度的长度；点是 `Vec`，强度是帧的切片 |
@@ -186,7 +153,7 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `kStatus`（.NET 的 `GoStatus`） | `control::Status(i32)` 与全部常量（含 −975 `OVERHEAT`） | 表外的值原样保留 |
 | `GoCtrlChannel::ReadErrorType` | `frame::FrameError`、`control::DecodeError` |  |
 | `SetDisconnectHandler` 通知的断开 | `DisconnectReason`：`Closed`、`Eof`、`Read`、`Write`、`Decode` | 所有挂起的请求以同一个 `Arc` 原因失败；流连接与 GDP 连接的断开也用它表示 |
-| `GoChannelError`、`GoRequestError`（.NET 的 `GoChannelException`、`GoRequestException`） | `Error`：`Connect`、`Timeout`、`Disconnected`、`Request(Box<RequestError>)`、`Payload`、`Validation`、`InvalidArgument`；`RequestError` 携带方法、路径与完整的 `Response` | `Display` 带第一条 `payload.errors` 的说明；`status` 为 OK 时 `payload.errors` 不升级为错误；`Payload` 是 `System`、`Resource::get` 或 `create_child` 要读取的字段缺失或无法反序列化，`reason` 是 `"missing"` 或 serde 的说明；`Validation` 见 `GoResourceValidationError` |
+| `GoChannelError`、`GoRequestError`（.NET 的 `GoChannelException`、`GoRequestException`） | `Error`：`Connect`、`Timeout`、`Disconnected`、`Request(Box<RequestError>)`、`Payload`、`InvalidArgument`；`RequestError` 携带方法、路径与完整的 `Response` | `Display` 带第一条 `payload.errors` 的说明；`status` 为 OK 时 `payload.errors` 不升级为错误；`Payload` 是 `System` 要读取的字段缺失或无法反序列化，`reason` 是 `"missing"` 或 serde 的说明 |
 | `GoSystem::State` | `RunState`：`Ready`、`Running`、`Conflict`、`Other(i64)` | 0、1、2 与表外的值 |
 | `GoTransaction` | `control::Transaction` |  |
 | `GoNotificationHandler`、`NotificationCallback` 收到的通知 | `control::Notice`：`Event(Arc<Notification>)`、`Lagged(u64)` | 一条通知投递给多个订阅时共享；`Lagged` 是在此之前丢掉的条数 |
@@ -195,12 +162,6 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `ReceiveDataSync` 的超时与不完整 | `gdp::RecvError`：`Timeout`、`Incomplete { messages }`、`Disconnected` |  |
 | 服务端的订阅表达式 | `control::SubscriptionExpr`、`control::SubscriptionExprError` | 规则见 `SubscriptionExpr` 的文档，正则由 regex-lite 编译 |
 | `_schema`（基于 JSON Schema Draft 2019-09 的方言） | `Value` | 注解（`unit`、`visibility`、`extendedType` …）直接读取 |
-| `GoResourceValidationError::Errors()` | `Vec<String>` | 每个关键字一条（`maximum 10`） |
-| `GoRelationType` | `resource::rel`：`ITEM`、`SCANNER`、`SUB_TASK`、`CONTENT`、`COMMAND`、`ACTION` | `GoResource::DEFAULT_RELATION_TYPE` 即 `ITEM`；方法显式传入 rel |
-| `GoResource::DEFAULT_TIMEOUT_MS`、`DEFAULT_EXPAND_LEVEL` | `Resource::new` 的默认值：5 s、0 |  |
-| `GoResourceError` | `Error::Payload`（`get` 的字段缺失或无法反序列化，`create_child` 的响应中找不到新路径） |  |
-| `GoResourceValidationError` | `Error::Validation { path, pointer, issues }` | `Errors()` 即 `issues`，`pointer` 是补丁中不合格的值的位置 |
-| HAL 链接（`_links` 中的 rel：数组、单个对象、`[]`、nil 或缺失） | `Resource::child_paths`、`children`、`command_names`、`action_names` 按条目列表读取 | 服务端只有一个引用时写出单个对象 |
 | `GoGdpMsg`；`MessageType` | `gdp::Message`；`gdp::Body` 的变体 | 未知类型为 `Body::Unknown(Bytes)`；`GoGdpSignal` 即 `Body::Signal` |
 | `CommonAttributes` | `gdp::Cas` | 每条 GDP 消息的公共属性段（CAS） |
 | `GoGdpTransform`、`GoGdpBoundingBox` | `Option<[f32; 12]>`、`Option<[f32; 6]>` | 线上顺序，保留 `f32` |

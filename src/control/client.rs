@@ -19,7 +19,6 @@ use std::fmt;
 use std::future::{Future, IntoFuture};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
@@ -58,7 +57,6 @@ impl Connection {
             link,
             writer: tokio::sync::Mutex::new(writer),
             dispatch: Mutex::default(),
-            writes: AtomicU64::new(0),
         });
         let task = tokio::spawn({
             let shared = Arc::clone(&shared);
@@ -100,8 +98,6 @@ pub(super) struct Shared {
     pub(super) writer: tokio::sync::Mutex<OwnedWriteHalf>,
     /// 分派锁。
     pub(super) dispatch: Mutex<Dispatch>,
-    /// 经这条连接发出的变更请求数，见 [`Client::write_count`]。
-    writes: AtomicU64,
 }
 
 /// 分派锁保护的状态。
@@ -152,16 +148,6 @@ impl Shared {
         subscription::close_all(&dispatch.subs);
     }
 
-    /// 可能改变服务端状态的请求（`create`、`update`、`delete`、`call`）计入变更请求数。
-    pub(super) fn count_write(&self, method: Method) {
-        if matches!(
-            method,
-            Method::Create | Method::Update | Method::Delete | Method::Call
-        ) {
-            self.writes.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     /// 编码、登记并写出 `request`；`writer` 是写锁里的写半边，调用方持锁。编码失败时尚未写出任何字节，连接不受
     /// 影响。
     pub(super) async fn write(
@@ -174,8 +160,6 @@ impl Shared {
             return Err(Error::Disconnected(Arc::clone(reason)));
         }
         let reply = lock(&self.dispatch).pending.register();
-        // 在写锁内计数，见 `Client::write_count`。
-        self.count_write(request.method);
         if let Err(error) = net::write_all(writer, &frame).await {
             self.teardown(DisconnectReason::Write(error));
             return Err(Error::Disconnected(self.link.disconnected()));
@@ -259,14 +243,6 @@ impl Client {
     /// 服务端地址。
     pub fn addr(&self) -> SocketAddr {
         self.shared.addr
-    }
-
-    /// 至今经这条连接发出的 `create`、`update`、`delete`、`call` 数（含文件传输），供资源层判断缓存是否过期。
-    ///
-    /// 主连接的请求在写锁内计数：先读计数、再发出读请求，若读到的计数之后又有变更请求，下一次比较就会发现；
-    /// 计数没变时，所有已计数的变更都排在这次读取之前，服务端按顺序执行。文件传输在另一条连接上，完成后才计数。
-    pub(crate) fn write_count(&self) -> u64 {
-        self.shared.writes.load(Ordering::Relaxed)
     }
 
     /// 连接是否仍然可用；断开之后为 `false`。断开的原因由之后的任一请求、订阅或流以 `Disconnected` 给出。

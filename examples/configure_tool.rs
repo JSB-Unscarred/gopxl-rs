@@ -9,7 +9,6 @@ mod common;
 use std::time::Duration;
 
 use gopxl::Value;
-use gopxl::resource::rel;
 
 const TOOLS_PATH: &str = "/tools/";
 /// 改名后的 extId；以 `extId=` 访问工具，不依赖服务端分配的 ID。
@@ -28,7 +27,7 @@ async fn main() -> common::Result {
     println!("\nAdding new tool: {}...", payload["type"]);
     client.create(TOOLS_PATH, payload).await?;
 
-    let tools = system.resource(TOOLS_PATH).child_paths(rel::ITEM).await?;
+    let tools = common::item_paths(client, TOOLS_PATH).await?;
     let tool_path = tools.first().ok_or("/tools has no item")?;
 
     let use_region = common::read_at(client, tool_path, "/parameters/UseRegion")
@@ -56,15 +55,9 @@ async fn main() -> common::Result {
         .parse::<Value>()?;
     client.update(TOOL_PATH, payload).await?;
 
-    let data_sources = system
-        .resource("/dataSources/")
-        .child_paths(rel::ITEM)
-        .await?;
+    let data_sources = common::item_paths(client, "/dataSources/").await?;
     common::print_paths("Data sources", &data_sources);
-    let inputs = system
-        .resource(format!("{TOOL_PATH}/inputs"))
-        .child_paths(rel::ITEM)
-        .await?;
+    let inputs = common::item_paths(client, &format!("{TOOL_PATH}/inputs")).await?;
     common::print_paths("Tool inputs", &inputs);
 
     println!("\nConnecting tool input...");
@@ -89,7 +82,7 @@ async fn main() -> common::Result {
     println!("\nMeasurement value: {value}");
 
     common::enable_gdp(client).await?;
-    // 输出 X 的数据源 ID 是 `tools:<工具 ID>:outputs:X`，工具 ID 即新工具路径（href）的最后一段（见 `src/docs/assumptions.rs` 的 R2）。
+    // 输出 X 的数据源 ID 是 `tools:<工具 ID>:outputs:X`，工具 ID 即新工具路径（href）的最后一段（见 `src/docs/assumptions.rs` 的 R1）。
     let tool_id = tool_path.rsplit('/').next().unwrap_or_default();
     println!("\nAdding measurement value to output...");
     common::add_output(client, &format!("tools:{tool_id}:outputs:X"), 1).await?;

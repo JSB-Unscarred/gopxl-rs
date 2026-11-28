@@ -10,9 +10,9 @@ vendor libraries.
 
 | Item | Version | Notes |
 | --- | --- | --- |
-| Target server | GoPxL 1.5 | Sensor firmware or the GoPxL PC application |
+| Target server | GoPxL 1.6 | Sensor firmware or the GoPxL PC application |
 | Protocol | REST API 9.0.0 | Protocol version of the control channel |
-| Reference official SDK | 8.5.62.52 | Version number of the C++ GoPxLSdk and .NET GoPxLSdkNet shipped with GoPxL 1.5 |
+| Reference official SDK | 8.6.38.2 | Version number of the GoPxL SDK shipped with GoPxL 1.6 |
 
 ## Requirements
 
@@ -40,13 +40,13 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 | `ReceiveImage`, `Receive2dImage`, `Acquire2dImage` | `receive_image`, `receive_2d_image`, `acquire_2d_image` |
 | `ReceiveMetrics` | `receive_metrics` |
 | `SaveJob`, `BackupRestore`, `ReplayData`, `SystemUpgrade` | `save_job`, `backup_restore`, `replay_data`, `system_upgrade` |
-| `ResourceCommands`, `ResourceConfigureSensor`, `ResourceConfigureTool`, `ResourceSchema`, `ResourceSubscriptions` (`ResourceApi`) | `resource_commands`, `resource_configure_sensor`, `resource_configure_tool`, `resource_schema`, `resource_subscriptions` |
+| The `*V2` samples under `ResourceApi` (the same samples rewritten with `GoResource`) | Not provided, see the `GoResource` row of the interface table |
 
 ## Implemented interfaces
 
-The left column lists the public interfaces of the official SDK (8.5.62.52); same-named C++ and .NET interfaces
-share a row. The notes column describes only this crate's behavior. Methods of the connection layer, `System` and
-`Resource` are `async fn`; the signatures below omit `async` and `.await`.
+The left column lists the public interfaces of the official SDK (8.6.38.2); same-named C++ and .NET interfaces
+share a row. The notes column describes only this crate's behavior. Methods of the connection layer and
+`System` are `async fn`; the signatures below omit `async` and `.await`.
 
 | SDK interface | Rust interface | Notes |
 | --- | --- | --- |
@@ -98,7 +98,7 @@ share a row. The notes column describes only this crate's behavior. Methods of t
 | `GoSystem::GdpPort` | `System::gdp_port() -> Result<u16>` | Reads `serverPort` of `/controls/gocator`, 15 s timeout; `Error::Payload` when it does not fit in `u16` |
 | — | `System::gdp() -> Result<gdp::Client>` | Connects to the GDP server: same address as the main connection, port from `gdp_port`, 5 s timeout |
 | `GoSystem::SensorPath` | `System::sensor_path(&str) -> Result<Option<String>>` | Reads engines, scanners and sensors level by level and compares the string `serialNumber`; `None` when not found |
-| `ApiVersion`, `ReleaseVersion` | `API_VERSION` (`"9.0.0"`), `RELEASE_VERSION` (`"1.5"`) |  |
+| `ApiVersion`, `ReleaseVersion` | `API_VERSION` (`"9.0.0"`), `RELEASE_VERSION` (`"1.6"`) |  |
 | `BuildVersion`, `BuildVersionNumber`, the `GO_PXL_SDK_*` version number constants (.NET `Sdk*Constants`) | Not provided | Cargo provides the crate version |
 | `GoGdpClient::Connect`, `Close` (.NET `Dispose`) | `gdp::Client::connect(SocketAddr) -> Result<gdp::Client>`; drop | 5 s timeout; the reader task decodes message by message; never writes to the socket |
 | `GoGdpClient::ReceiveDataSync`, `DataSet`, `ReceiveDataAsync` | `gdp::Client::receive(&mut self, Duration) -> Result<Vec<Message>, RecvError>` | Assembles data sets by `cas.is_last_msg`; one deadline for the whole call; distinguishes `Timeout` from `Incomplete`, keeping received messages for the next call; for asynchronous receiving, loop in your own task; only 4 messages are buffered locally, and when not read the reader pauses so the server slows down; messages with a broken header or CAS are dropped |
@@ -110,46 +110,13 @@ share a row. The notes column describes only this crate's behavior. Methods of t
 | Matching rules of `GoRestClient::Sub` expressions | `control::SubscriptionExpr::new(&str) -> Result<SubscriptionExpr, SubscriptionExprError>`, `delivers(&EventType, &str) -> bool`, `text()` | Follows the server rules: `*` crosses `/`, `/a/*` also matches `/a`, `embeddedUpdated` matches ancestors; matches bytes, and `.` does not match `\r` or `\n`; rejects the regex metacharacters `\| ( ) [ ] { } ^ \` and NUL, and also errors when the generated regex does not compile |
 | `GoSchemaValidator::SchemaForPath` | `schema::schema_for_path(&Value, &str) -> Option<&Value>` | `None` when the path is not in the schema; paths use the same syntax as `Value::pointer` (`/` is the key `""`); also navigates when `type` is a nullable array |
 | `GoSchemaValidator::Validate` | `schema::validate(&Value, &Value) -> Vec<String>` | Each entry is a violated keyword and its bound (`maximum 10`), an empty list means valid; `binary` requires `Bin`, nullable type arrays are supported, `enum` compares integers exactly, an empty `enum` imposes nothing, lengths count characters; `type: "null"` accepts only `Nil` |
-| `GoSystem::Resource` | `System::resource(impl Into<String>) -> resource::Resource` | Validation before writes is enabled; every call returns an independent `Resource` with its own cache |
-| `GoResource::GoResource(client, uri)` | `Resource::new(Client, impl Into<String>) -> Resource` | Sends no request; 5 s timeout, expand level 0, no validation |
-| Copy construction and assignment of `GoResource` | Not provided | The cache and subscription have a single owner; for a second one use `Resource::new(r.client().clone(), r.path())` |
-| `GoResource::Uri` | `Resource::path() -> &str` |  |
-| `GoResource::SetTimeout`, `Timeout` | `Resource::set_timeout(Duration)`, `timeout()` | 5 s by default |
-| `GoResource::SetExpandLevel`, `ExpandLevel` | `Resource::set_expand_level(i32)`, `expand_level()` | Setting it invalidates the data cache, which always matches the current level |
-| `GoResource::Data` | `Resource::data() -> Result<&Value>` | Reads from the server when the cache is empty or stale, with read arguments `{expandLevel, includeSchema: false}`; the cache becomes stale after any `create` / `update` / `delete` / `call` (including file transfers) on the same connection, after the subscription receives a notification, or after the connection is closed; force a reread with `invalidate()` then `data()` |
-| `GoResource::GetBool`, `GetInt`, `GetInt64`, `GetFloat`, `GetDouble`, `GetString`, `GetObject`, `GetProp` | `Resource::get::<T: Deserialize>(&str) -> Result<T>`, e.g. `get::<i64>(ptr)`, `get::<&str>(ptr)`, `get::<Value>(ptr)` or a `#[derive(Deserialize)]` struct | `Error::Payload` with the reason when the field is missing or cannot be deserialized; integers never truncate floats and error on overflow |
-| `GoResource::InvalidateCache` | `Resource::invalidate()` | Drops the data and schema caches |
-| `GoResource::HasRemoteChanges` | `Resource::has_remote_changes() -> bool` | Whether the next `data` reads from the server; also `true` before the first read |
-| `GoResource::SetBool`, `SetInt`, `SetInt64`, `SetFloat`, `SetDouble`, `SetString`, `SetProp` | `Resource::set(&str, impl Into<Value>) -> Result<()>` | An `update` containing only this value, sent immediately |
-| `GoResource::SetJson`, `Update(payload)`; `ScopedUpdate`, `BeginUpdate`, `EndUpdate`, `Flush`, `GoUpdateScope` | `Resource::update(impl Into<Value>) -> Result<()>` | Put several changes into one patch with `Value::set` and send it once; with validation enabled every non-object value in the patch is validated at its location, and a value judged invalid triggers one schema reread before deciding (the schema changes with the device state) |
-| `GoResource::CancelUpdate`, `IsUpdateCancelled`, `IsUpdateDeferred`, `DiscardPending`; `GoUpdateScope::Cancel` | Not provided | The caller holds the patch; not sending it cancels it |
-| `GoResource::Schema` | `Resource::schema() -> Result<&Value>` | Read arguments `{includeSchema: true}`; updates only the schema cache; `Nil` when the response has no `_schema` |
-| `GoResource::SchemaFor` | `schema::schema_for_path(resource.schema()?, &str)` | `None` when not in the schema |
-| `GoResource::Validate` | `Resource::validate(&str, &Value) -> Result<Vec<String>>` | An empty list means valid; locations not in the schema are unconstrained |
-| `GoResource::EnableValidation`, `IsValidationEnabled` | `Resource::set_validation(bool)`, `validation_enabled()` | Enabled by default for resources from `System::resource` |
-| `GoResource::Subscribe`, `Unsubscribe`, `IsSubscribed` | `Resource::subscribe() -> Result<()>`, `unsubscribe()`, `is_subscribed()` | Subscribes to `<path>/*`, so `created` / `deleted` of children arrive; subscribing invalidates the data cache; `extId=` paths and non-canonical paths (not starting with `/`, or with empty segments) receive no notifications (notifications carry canonical paths); unsubscribing drains the queue first; unsubscribe and Drop do not wait for the `unSub` reply |
-| `GoResource::Links`, `Embedded`, `CallArguments` | `data()?["_links"]`, `data()?["_embedded"]`, `data()?.pointer("/parameters")` |  |
-| `GoResource::ChildUris`, `ChildCount` | `Resource::child_paths(&str) -> Result<Vec<String>>` and its length | rel names are in `resource::rel`; a rel that is a single object is read too |
-| `GoResource::Children` | `Resource::children(&str) -> Result<Vec<Resource>>` | Children inherit the timeout and validation settings; with a non-zero expand level the entries go into the children's caches, and each child's expand level is the next level down |
-| `GoResource::Child` | `Resource::child(&str) -> Resource` | Sends no request; inherits the timeout and validation settings |
-| `GoResource::CreateChild` | `Resource::create_child(impl Into<Value>) -> Result<Resource>` | The new path is the response's `path`, then `_links.self.href`; `Error::Payload` when both are missing |
-| `GoResource::Delete`, `DeleteChild` | `Resource::delete(self) -> Result<()>` | Consumes the resource; `notFound` counts as success; for children use resources from `children`, or `Resource::new` on an absolute path from `child_paths` and delete it |
-| `GoResource::DeleteAllChildren` | `delete()` each of `children(rel)?` |  |
-| `GoResource::Call`, `CallCommand`, `CallAction` | `Resource::call(impl Into<Value>)`, `command(&str, impl Into<Value>)`, `action(&str, impl Into<Value>)`, all returning `Transaction` | The timeout is the resource's, changeable with `Transaction::timeout`; `notFound` is only returned as an error and the resource stays usable |
-| `GoResource::CommandNames`, `ActionNames` | `Resource::command_names()`, `action_names() -> Result<Vec<String>>` | Actions read both `go:action` and `go:actions` (the manual's sensor example uses the plural) |
-| `GoResource::Read`, `Read(args)`, `Update(payload, args)` | `send(Request)` on `Resource::client()` | Requests with arbitrary arguments bypass the cache |
-| `GoResource::IsDeleted`, `IsManaged`; `SetAutoFetchSchema`, `AutoFetchSchema`, `SetAutoInvalidation`, `AutoInvalidation` | Not provided | A deleted resource has been consumed, and when deleted elsewhere the next read returns `notFound`; the schema is read and cached separately; the resource's own writes always make the cache stale |
-| `GoResourceManager::GetOrCreate`, `SetAutoValidation`, `AutoValidation` | `System::resource` (validation on), `Resource::new` (validation off) | Several `Resource`s for one path each have a cache, and writes and notifications make them stale together |
-| `GoResourceManager::SetAutoSubscribe`, `SubscribeAll`, `UnsubscribeAll`, `EnableValidationAll`, `DisableValidationAll`, `InvalidateAll`, `Remove`, `Cleanup`; `GoSystem::ResourceManager` | Not provided | The caller owns resources: call `subscribe`, `set_validation`, `invalidate` on each resource you hold, and drop it when no longer needed |
-| `GoResourceManager::ResetConnectionState` | Not provided | Caches go stale automatically after a disconnect; rebuild the `System` and resources to reconnect |
-| `GoResourceManager::SetSubscriptionOptimizedInvalidation`, `SubscriptionOptimizedInvalidation` | Not provided | Subscribed resources also go stale after writes; subscriptions only detect changes by other clients and by the device itself, so reads after a write return new data |
-| `GoResourceManager::Client` | `Resource::client() -> &Client` |  |
+| `GoResource`, `GoResourceManager`, `GoUpdateScope`; `GoSystem::Resource`, `ResourceManager` | Not provided | Use `read`, `update`, `create`, `delete`, `call` and `subscribe` on `Client`; child paths are in `_embedded.item[]._links.self.href` of a read result, commands and actions live at `<path>/commands/<name>` and `<path>/actions/<name>`; validate before writing with `schema::validate` |
 | `GO_PXL_SDK_DEFAULT_CONTROL_PORT`, `GO_PXL_SDK_DEFAULT_GDP_SERVER_PORT`, `GO_PXL_SDK_DEFAULT_TCP_TIMEOUT_MILLISECONDS` | `control::DEFAULT_PORT`, `gdp::DEFAULT_PORT`; the 1 s timeout for establishing TCP connections (`Connection::connect`, opening streams and file transfers) | 3600, 3601, 1000 ms |
 | `GO_PXL_SDK_DEFAULT_WEB_PORT`, `GO_PXL_SDK_MILLISECONDS_TO_MICROSECONDS_CONVERSION`, discovery's `MAX_MESSAGE_SIZE` and similar constants; `GoNotificationType::ToString`, `GoResponseType::ToString`; the `Byte`, `ByteArray`, `SerialNum`, `ResourcePath` aliases | Not provided | The protocol does not use the web port (an instance's is in `Instance::web_port`); timeouts use `Duration`; enums implement `Debug`; the aliases are `u8`, `Vec<u8>`, `String` |
 | `GoGdpMsg::Deserialize`; message dispatch in `GoGdpClient` | `gdp::decode_message(Bytes) -> Result<Message, gdp::DecodeError>` | Parses the CAS of every message; damage after the CAS gives `Body::Invalid` |
 | — | `gdp::decode_all(Bytes) -> Result<Vec<Message>, gdp::DecodeError>` | Decodes the `bin` of the control channel's `/dataSources` stream |
 | `GoGdpMsg::Type` | The `ty` and `body` (`Body`) fields of `gdp::Message` |  |
-| `GoGdpMsg::DataSourceId`, `StampSourceId`, `SpaceType`, `HasTransform`, `Transform`, `HasBoundingBox`, `BoundingBox`, `ArrayedCount`, `ArrayedIndex`, `DataSetId`, `IsLastMsg`, `GdpId` | Fields of `gdp::Cas` | Transform and bounding box are `Option`; `gdp_id` is `None` for the short CAS of older servers or 0xFFFF |
+| `GoGdpMsg::DataSourceId`, `StampSourceId`, `SpaceType`, `HasTransform`, `Transform`, `HasBoundingBox`, `BoundingBox`, `ArrayedCount`, `ArrayedIndex`, `ArrayedRank`, `ArrayedDims`, `DataSetId`, `IsLastMsg`, `GdpId` | Fields of `gdp::Cas` | Transform and bounding box are `Option`; `gdp_id` is `None` for the short CAS of older servers or 0xFFFF; `ArrayedRank` is `array_dims.len()`, and `array_dims` is `[array_count]` when an older server's CAS carries no dimensions |
 | `GoGdpNull::ErrorStatus` | `Body::Null(Status)` |  |
 | `GoGdpStamp` getters | Fields of `gdp::Stamp` | `Timestamp` is `timestamp` |
 | `GoGdpProfileBase`, `GoGdpProfileUniform`, `GoGdpProfilePointCloud` getters | Fields of `gdp::ProfileAttrs`, `UniformProfile`, `ProfilePointCloud` | `Resolution` / `Offset` are split into `x_scale`, `z_offset` and so on; `Width` and `IntensityWidth` are the lengths of the point array and the intensities; points are a `Vec`, intensities a slice of the frame |
@@ -189,7 +156,7 @@ share a row. The notes column describes only this crate's behavior. Methods of t
 | `kStatus` (.NET `GoStatus`) | `control::Status(i32)` and all constants (including −975 `OVERHEAT`) | Values outside the table are kept as is |
 | `GoCtrlChannel::ReadErrorType` | `frame::FrameError`, `control::DecodeError` |  |
 | The disconnect reported by `SetDisconnectHandler` | `DisconnectReason`: `Closed`, `Eof`, `Read`, `Write`, `Decode` | All pending requests fail with the same `Arc` reason; stream and GDP connections use it too |
-| `GoChannelError`, `GoRequestError` (.NET `GoChannelException`, `GoRequestException`) | `Error`: `Connect`, `Timeout`, `Disconnected`, `Request(Box<RequestError>)`, `Payload`, `Validation`, `InvalidArgument`; `RequestError` carries the method, path and the full `Response` | `Display` includes the first `payload.errors` message; `payload.errors` is not promoted to an error when `status` is OK; `Payload` means a field that `System`, `Resource::get` or `create_child` reads is missing or cannot be deserialized, with `reason` `"missing"` or serde's message; for `Validation` see `GoResourceValidationError` |
+| `GoChannelError`, `GoRequestError` (.NET `GoChannelException`, `GoRequestException`) | `Error`: `Connect`, `Timeout`, `Disconnected`, `Request(Box<RequestError>)`, `Payload`, `InvalidArgument`; `RequestError` carries the method, path and the full `Response` | `Display` includes the first `payload.errors` message; `payload.errors` is not promoted to an error when `status` is OK; `Payload` means a field that `System` reads is missing or cannot be deserialized, with `reason` `"missing"` or serde's message |
 | `GoSystem::State` | `RunState`: `Ready`, `Running`, `Conflict`, `Other(i64)` | 0, 1, 2 and values outside the table |
 | `GoTransaction` | `control::Transaction` |  |
 | Notifications received by `GoNotificationHandler`, `NotificationCallback` | `control::Notice`: `Event(Arc<Notification>)`, `Lagged(u64)` | A notification delivered to several subscriptions is shared; `Lagged` is the number dropped before it |
@@ -198,12 +165,6 @@ share a row. The notes column describes only this crate's behavior. Methods of t
 | Timeout and incompleteness of `ReceiveDataSync` | `gdp::RecvError`: `Timeout`, `Incomplete { messages }`, `Disconnected` |  |
 | The server's subscription expressions | `control::SubscriptionExpr`, `control::SubscriptionExprError` | Rules are in the `SubscriptionExpr` docs; the regexes are compiled by regex-lite |
 | `_schema` (a dialect based on JSON Schema Draft 2019-09) | `Value` | Annotations (`unit`, `visibility`, `extendedType` …) are read directly |
-| `GoResourceValidationError::Errors()` | `Vec<String>` | One entry per keyword (`maximum 10`) |
-| `GoRelationType` | `resource::rel`: `ITEM`, `SCANNER`, `SUB_TASK`, `CONTENT`, `COMMAND`, `ACTION` | `GoResource::DEFAULT_RELATION_TYPE` is `ITEM`; methods take the rel explicitly |
-| `GoResource::DEFAULT_TIMEOUT_MS`, `DEFAULT_EXPAND_LEVEL` | Defaults of `Resource::new`: 5 s, 0 |  |
-| `GoResourceError` | `Error::Payload` (a field for `get` is missing or cannot be deserialized; the new path is missing from the `create_child` response) |  |
-| `GoResourceValidationError` | `Error::Validation { path, pointer, issues }` | `Errors()` is `issues`; `pointer` locates the invalid value in the patch |
-| HAL links (a rel in `_links`: array, single object, `[]`, nil or missing) | `Resource::child_paths`, `children`, `command_names`, `action_names` read them as entry lists | The server writes a single object when there is only one reference |
 | `GoGdpMsg`; `MessageType` | `gdp::Message`; the variants of `gdp::Body` | Unknown types are `Body::Unknown(Bytes)`; `GoGdpSignal` is `Body::Signal` |
 | `CommonAttributes` | `gdp::Cas` | The common attribute section (CAS) of every GDP message |
 | `GoGdpTransform`, `GoGdpBoundingBox` | `Option<[f32; 12]>`, `Option<[f32; 6]>` | Wire order, kept as `f32` |

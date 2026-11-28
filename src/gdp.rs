@@ -8,7 +8,7 @@
 //! 输入来自网络，以下约定保证坏消息只会得到 `Err` 或 [`Body::Invalid`]：
 //! - 段内读取以段尾为界，读完已知字段后跳到段尾：新版本服务端追加的字段被忽略（向前兼容），字段不全的段也读不到
 //!   下一段的数据；段长小于长度字段自身或超出外层段时报错；
-//! - 可选的尾部字段（gdpId、图像的 scale / offset、表面强度格式、标签对齐与颜色、测量与字符串的标签位置）只在
+//! - 可选的尾部字段（gdpId、数组维度、图像的 scale / offset、表面强度格式、标签对齐与颜色、测量与字符串的标签位置）只在
 //!   段内剩余字节够整组时读取，否则视为缺失：旧版本服务端的短段也不会被读过段尾；
 //! - 数组先确认字节够再分配，长度乘法溢出按截断处理，计数只决定循环次数不决定预分配：声明巨大计数的坏消息
 //!   不会触发巨量分配；
@@ -112,6 +112,9 @@ pub struct Cas {
     /// 输出 ID（`/controls/gocator/outputs` 的 `outputId`，0 有效）。旧服务端的 CAS 不含此字段，或值为 0xFFFF（未使用）
     /// 时为 `None`。
     pub gdp_id: Option<u16>,
+    /// 数组各维的大小，外层在前，乘积等于 `array_count`（1.6 新增）：一维数组只有一项，数组的数组每嵌套一层多
+    /// 一项。旧服务端的 CAS 不含此字段时为 `[array_count]`。
+    pub array_dims: Vec<u32>,
 }
 
 /// 消息的类型相关部分。
@@ -151,7 +154,7 @@ pub enum Body {
     PlaneFeature(PlaneFeature),
     /// 类型 74。
     CircleFeature(CircleFeature),
-    /// 未知类型（含 1.5 从不发送的 Health 100）：CAS 之后的原始字节，帧的零拷贝切片。
+    /// 未知类型（含服务端从不发送的 Health 100）：CAS 之后的原始字节，帧的零拷贝切片。
     Unknown(Bytes),
     /// 已知类型，但 CAS 之后的部分解析失败；CAS 仍然有效。
     Invalid(DecodeError),
@@ -266,7 +269,8 @@ fn decode_sized(mut buf: Bytes) -> Result<Message, DecodeError> {
 }
 
 impl Cas {
-    /// 读取 CAS 段：`spaceType` … `isLastMsg` 是 1.0 之前就有的必需字段，`gdpId` 可选。
+    /// 读取 CAS 段：`spaceType` … `isLastMsg` 是 1.0 之前就有的必需字段，`gdpId` 与其后的数组维度
+    /// （`u8` 维数 + 每维一个 `u32`）可选。维数至多 255，维度的分配有界。
     fn decode(buf: &mut Bytes) -> Result<Self, DecodeError> {
         let s = &mut section(buf, 4)?;
         let space_type = s.try_get_u8()?;
@@ -276,17 +280,23 @@ impl Cas {
         let bounding_box = read_bool(s)?
             .then(|| array(s, Bytes::try_get_f32_le))
             .transpose()?;
+        let array_count = s.try_get_u32_le()?;
         Ok(Self {
             space_type,
             transform,
             bounding_box,
-            array_count: s.try_get_u32_le()?,
+            array_count,
             array_index: s.try_get_u32_le()?,
             data_source_id: text(s, 2)?,
             stamp_source_id: text(s, 2)?,
             data_set_id: s.try_get_u64_le()?,
             is_last_msg: read_bool(s)?,
             gdp_id: optional(s, Bytes::try_get_u16_le).filter(|&id| id != u16::MAX),
+            array_dims: optional(s, |s| {
+                let rank = s.try_get_u8()?;
+                (0..rank).map(|_| s.try_get_u32_le()).collect()
+            })
+            .unwrap_or_else(|| vec![array_count]),
         })
     }
 }
@@ -447,7 +457,34 @@ fn text(buf: &mut Bytes, width: usize) -> Result<String, DecodeError> {
 mod tests {
     use bytes::Bytes;
 
-    use super::{DecodeError, read_vec};
+    use super::{Cas, DecodeError, read_vec};
+
+    // 约定：CAS 的可选尾部字段只在段内剩余字节够整组时读取。数组维度完整时原样给出；缺失（旧服务端）或维数声明
+    // 多于实际字节时取 `[array_count]`，不报错也不读过段尾。
+    #[test]
+    fn array_dims_fall_back_to_the_flat_count() {
+        let decode = |tail: &[u8]| {
+            let mut cas = vec![0, 0, 0]; // spaceType、无 transform、无包围盒
+            cas.extend(6_u32.to_le_bytes()); // arrayCount
+            cas.extend([0; 4 + 2 + 2 + 8 + 1]); // arrayIndex、两个空 ID、dataSetId、isLastMsg
+            cas.extend(tail);
+            let size = u32::try_from(cas.len() + 4).unwrap();
+            let mut buf = size.to_le_bytes().to_vec();
+            buf.extend(cas);
+            buf.push(0xEE); // 段外的下一个字节
+            let mut buf = Bytes::from(buf);
+            let cas = Cas::decode(&mut buf).unwrap();
+            assert_eq!(buf.as_ref(), [0xEE]);
+            (cas.gdp_id, cas.array_dims)
+        };
+        assert_eq!(decode(&[]), (None, vec![6]));
+        assert_eq!(decode(&[7, 0]), (Some(7), vec![6]));
+        assert_eq!(
+            decode(&[7, 0, 2, 2, 0, 0, 0, 3, 0, 0, 0]),
+            (Some(7), vec![2, 3])
+        );
+        assert_eq!(decode(&[7, 0, 2, 2, 0, 0, 0]), (Some(7), vec![6]));
+    }
 
     // 内存安全约定：所有 GDP 数组共用的 `read_vec` 先确认字节够再分配，声明巨大计数（包括乘法溢出）的坏消息
     // 只得到 Truncated，输入原样留下。lint 只禁止 panic，拦不住按网络输入分配巨量内存。

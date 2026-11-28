@@ -1,6 +1,6 @@
-//! 连接层、`System` 与 `Resource` 的错误类型 [`Error`]，以及断开连接的原因 [`DisconnectReason`]。变体按调用方
+//! 连接层与 `System` 的错误类型 [`Error`]，以及断开连接的原因 [`DisconnectReason`]。变体按调用方
 //! 能做什么划分：重试或重连（`Connect`、`Timeout`、`Disconnected`），查看服务端的回复（`Request`、`Payload`），
-//! 修正参数（`InvalidArgument`、`Validation`）。
+//! 修正参数（`InvalidArgument`）。
 
 use std::fmt;
 use std::io;
@@ -36,7 +36,7 @@ pub enum DisconnectReason {
     Decode(#[from] DecodeError),
 }
 
-/// 连接层、`System` 与 `Resource` 的错误，变体的划分见模块文档。
+/// 连接层与 `System` 的错误，变体的划分见模块文档。
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -75,17 +75,6 @@ pub enum Error {
         field: String,
         /// `"missing"`，或 serde 的错误说明。
         reason: String,
-    },
-    /// 资源开启了校验（[`Resource::set_validation`](crate::resource::Resource::set_validation)），补丁中 `pointer` 处的值不符合
-    /// schema，请求未发出。
-    #[error("{path}: {pointer:?} violates {}", issues.join("; "))]
-    Validation {
-        /// 资源路径。
-        path: String,
-        /// 补丁中不合格的值的 JSON Pointer。
-        pointer: String,
-        /// 被违反的关键字与界限（见 [`schema::validate`](crate::schema::validate)），非空。
-        issues: Vec<String>,
     },
     /// 参数无法发送：端口为 0、帧超过 4 GiB、主连接上的 `stream` / `cancelStream`、含正则元字符或 NUL 的订阅表达式。
     #[error("invalid argument: {0}")]

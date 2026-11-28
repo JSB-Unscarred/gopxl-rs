@@ -28,7 +28,7 @@ const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
     .with_time(Duration::from_secs(30))
     .with_interval(Duration::from_secs(10));
 
-/// 一帧的长度上限：64 位 1 GiB、32 位 256 MiB（GDP 消息不超过它是[协议假设 G2](crate::docs::assumptions)）。
+/// 一帧的长度上限：64 位 1 GiB、32 位 256 MiB（GDP 消息不超过它是[协议假设 G1](crate::docs::assumptions)）。
 /// 长度字段在分配之前与它比较，坏帧不会让进程分配巨量内存。
 pub(crate) const MAX_FRAME: u32 = if usize::BITS >= 64 {
     1 << 30

@@ -82,7 +82,7 @@ async fn main() -> common::Result {
     println!("\nMeasurement value: {value}");
 
     common::enable_gdp(client).await?;
-    // 输出 X 的数据源 ID 是 `tools:<工具 ID>:outputs:X`，工具 ID 即新工具路径（href）的最后一段（见 `src/docs/assumptions.rs` 的 R1）。
+    // 输出 X 的数据源 ID 是 `tools:<工具 ID>:outputs:X`，工具 ID 即新工具路径（href）的最后一段。
     let tool_id = tool_path.rsplit('/').next().unwrap_or_default();
     println!("\nAdding measurement value to output...");
     common::add_output(client, &format!("tools:{tool_id}:outputs:X"), 1).await?;

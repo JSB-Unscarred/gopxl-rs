@@ -2,7 +2,7 @@
 //!
 //! 用法：`cargo run --example system_upgrade -- <升级包>`，按回车后开始。设备必须是传感器或 GoMax，不能是 PC；
 //! Accelerated 传感器要连接控制方（见 `common` 的模块文档）。升级包经文件传输连接发送（见 `src/docs/assumptions.rs`
-//! 的 T1、T2）。先订阅 `/system` 再发出升级命令，每条 `/system` 通知之后读取升级状态与进度，直到完成或失败；失败时
+//! 的 T2）。先订阅 `/system` 再发出升级命令，每条 `/system` 通知之后读取升级状态与进度，直到完成或失败；失败时
 //! 以错误退出，结束后先退订再断开。
 
 mod common;

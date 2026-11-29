@@ -89,8 +89,7 @@ impl SurfaceAttrs {
         product(self.length as usize, self.width as usize)
     }
 
-    /// 紧跟点数组的 iL 行强度。只检查剩余字节够不够，多出的字节忽略；`/dataSources` 流的载荷按同一
-    /// 规则解码，见 [协议假设 T4](crate::docs::assumptions)。
+    /// 紧跟点数组的 iL 行强度。只检查剩余字节够不够，多出的字节忽略。
     fn take_intensity(&self, buf: &mut Bytes) -> Result<Bytes, DecodeError> {
         let len = product(self.intensity_length as usize, self.intensity_row_size())?;
         Ok(take(buf, len)?)

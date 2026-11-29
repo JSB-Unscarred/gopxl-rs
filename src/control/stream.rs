@@ -20,9 +20,8 @@ use crate::value::Value;
 /// 等待 `stream` 应答的超时。
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 流消息通道的容量。消费者跟不上时读任务暂停读取，服务端随之写不出（服务端写超时 10 s 后断开连接，
-/// [`StreamHandle::recv`] 返回 `Disconnected`，见[协议假设 T3](crate::docs::assumptions)）；容量小，`/dataSources`
-/// 的大消息不会在本地积压。
+/// 流消息通道的容量。消费者跟不上时读任务暂停读取，服务端随之放慢，不断开连接，也不影响其他流；容量小，
+/// `/dataSources` 的大消息不会在本地积压。
 const QUEUE: usize = 4;
 
 /// 一个流，拥有自己的连接与读任务，可以移到任何任务。Drop 即关闭连接并中止读任务，从不发 `cancelStream`：
@@ -39,8 +38,7 @@ pub struct StreamHandle {
 
 impl Client {
     /// 在新连接上开始流 `path`（例如 `/system/metrics`、`/dataSources/<id>/data`），`payload` 原样放进请求
-    /// （例如 `{"period": 微秒}`），等待应答（5 s）。应答的 `status` 不是 OK 时报 `Request`。服务端允许每个流
-    /// 一条连接是[协议假设 T1](crate::docs::assumptions)。
+    /// （例如 `{"period": 微秒}`），等待应答（5 s）。应答的 `status` 不是 OK 时报 `Request`。
     pub async fn open_stream(&self, path: &str, payload: impl Into<Value>) -> Result<StreamHandle> {
         let request = Request::with_payload(Method::Stream, path, payload);
         let frame = encode(&request)?;

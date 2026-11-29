@@ -109,8 +109,8 @@ pub struct Cas {
     pub data_set_id: u64,
     /// 是否为数据集的最后一条消息，接收端据此结束一个数据集。
     pub is_last_msg: bool,
-    /// 输出 ID（`/controls/gocator/outputs` 的 `outputId`，0 有效）。旧服务端的 CAS 不含此字段，或值为 0xFFFF（未使用）
-    /// 时为 `None`。
+    /// 输出 ID（`/controls/gocator/outputs` 的 `outputId`，0 有效）。旧服务端的 CAS 不含此字段，或值为 0xFFFF（未使用，
+    /// `/dataSources` 流的消息即如此）时为 `None`。
     pub gdp_id: Option<u16>,
     /// 数组各维的大小，外层在前，乘积等于 `array_count`（1.6 新增）：一维数组只有一项，数组的数组每嵌套一层多
     /// 一项。旧服务端的 CAS 不含此字段时为 `[array_count]`。
@@ -250,8 +250,7 @@ pub fn decode_message(mut frame: Bytes) -> Result<Message, DecodeError> {
 }
 
 /// 解码控制通道 `/dataSources` 流的 bin：连续的完整消息，边界由每条消息的 `size` 决定，`size` 的规则与
-/// [`decode_message`] 相同。这里假定流载荷与 GDP 连接上的消息逐字节相同，见
-/// [协议假设 T4](crate::docs::assumptions)。
+/// [`decode_message`] 相同。
 pub fn decode_all(mut payload: Bytes) -> Result<Vec<Message>, DecodeError> {
     let mut messages = Vec::new();
     while payload.has_remaining() {

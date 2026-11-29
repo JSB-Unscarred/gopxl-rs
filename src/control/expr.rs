@@ -56,8 +56,7 @@ impl SubscriptionExpr {
         &self.text
     }
 
-    /// 服务端是否会因为这个订阅投递该事件（服务端只按这一规则投递是
-    /// [协议假设 S2](crate::docs::assumptions)）。
+    /// 服务端是否会因为这个订阅投递该事件（`embeddedUpdated` 的规则是[协议假设 S2](crate::docs::assumptions)）。
     pub fn delivers(&self, event: &EventType, path: &str) -> bool {
         let bytes = bytes(path);
         match event {

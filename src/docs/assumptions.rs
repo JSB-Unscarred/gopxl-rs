@@ -11,27 +11,15 @@
 //!
 //! 订阅：
 //!
-//! - **S1** 同一表达式重复 `sub` 无害，服务端删掉同文本的旧条目再追加。依赖它的是每个 `subscribe` 都发 `sub`。
-//!   推翻时只在该表达式是第一个本地订阅时才发。手动：对 `/system` 订阅两次，两个都应收到通知，`listSub` 只列一条。
-//! - **S2** 服务端只按 [`SubscriptionExpr`](crate::control::SubscriptionExpr) 文档中的两条正则投递通知：
-//!   `created` / `updated` / `deleted` 用 R，`embeddedUpdated` 用 E。`SubscriptionExpr::delivers` 按同一规则把通知
-//!   分给本地订阅。推翻时按观察到的规则修改 `delivers`。手动：`subscribe("/tools")` 后新建 tool，线上出现
-//!   `created /tools/<id>` 而订阅取不到即推翻。
+//! - **S2** 服务端按 [`SubscriptionExpr`](crate::control::SubscriptionExpr) 文档中的正则 E 投递 `embeddedUpdated`。
+//!   依赖它的是 `SubscriptionExpr::delivers`。推翻时按观察到的规则修改 `delivers`。手动：用另一条连接订阅 `*` 作为
+//!   基准，触发 `embeddedUpdated` 后比较各表达式实际收到的通知与 `delivers` 的结果。
 //!
-//! 流与文件传输：
+//! 文件传输：
 //!
-//! - **T1** 同一客户端可以同时持有主连接、每个流一条连接与文件传输的临时连接。依赖它的是 `open_stream` 与
-//!   `transfer` 各开一条连接。推翻时多个流共用一条连接，文件传输改走主连接。示例：`receive_metrics`（3 条流连接）、
-//!   `backup_restore`、`save_job`、`replay_data`、`system_upgrade` 报 `Connect` 或 `Disconnected`。
 //! - **T2** 发出请求的连接关闭后，服务端仍把已开始的命令执行完。依赖它的是文件传输读到应答或超时即关闭临时连接，
 //!   `system_upgrade` 之后靠主连接的通知等待升级完成。推翻时传输连接改为读到应答或 EOF 才关闭。示例：
 //!   `system_upgrade` 报升级在 5 分钟内未完成；超时的恢复或上传只生效一部分。
-//! - **T3** 流的消费者慢时，服务端在 10 s 写超时后只关闭这一条连接，不阻塞生产者、不影响其他客户端。依赖它的是流
-//!   连接的读任务在 4 条缓冲满时暂停读取。推翻时流消息改用丢最老的有界队列。手动：开流后 20 s 不取，约 10 s 后应
-//!   得到 `Disconnected`，另一个客户端的流不受影响。
-//! - **T4** `/dataSources` 流的每条数据是一个 `bin`，内容是与 GDP 连接上逐字节相同的完整 GDP 消息，表面强度的行宽
-//!   规则也相同。依赖它的是 [`gdp::decode_all`](crate::gdp::decode_all)。推翻时按抓包调整 `decode_all` 的切分与
-//!   强度行宽。手动：同一数据源经 `gdp::Client` 与流各收一次，比较解码结果。
 //!
 //! GDP：
 //!
@@ -45,9 +33,3 @@
 //!   接收。推翻时经典命令改从绑定 3220 的 socket 发出。手动：对 6.x 设备运行 `discover_with_classic`，应列出它。
 //! - **D2** 本机 GoPxL 能收到经物理网卡发出的受限广播，不需要从回环接口再发。依赖它的是发现跳过回环接口。推翻时
 //!   加上回环接口。示例：在运行虚拟节点的 PC 上 `discover` 列不出本机实例。
-//!
-//! 资源：
-//!
-//! - **R1** 工具的资源路径形如 `/tools/<id>`，末段即数据源 ID `tools:<id>:outputs:<输出>` 中的工具 ID（手册）。
-//!   依赖它的是 `configure_tool` 示例。推翻时示例改读输出的 `dataSourceId`。示例：`configure_tool` 之后
-//!   `receive_measurement` 收不到测量值。

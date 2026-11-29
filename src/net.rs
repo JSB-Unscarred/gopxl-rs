@@ -1,5 +1,5 @@
 //! 连接层的公共设施：四种连接（主连接、流连接、文件传输连接、GDP 连接）都经 [`connect`] 建立，帧经
-//! [`read_frame`] 读取、[`write_all`] 写出；有读任务的连接与句柄共享一个 [`Link`]（[`Link::connect`]）。
+//! [`read_frame`]（文件传输连接经 [`fill`]）读取、[`write_all`] 写出；有读任务的连接与句柄共享一个 [`Link`]（[`Link::connect`]）。
 
 use std::io::{self, ErrorKind};
 use std::net::{Shutdown, SocketAddr};
@@ -68,27 +68,34 @@ pub(crate) async fn write_all<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// 读下一帧。`idle` 是连续收不到任何字节的时长上限（`Duration::MAX` 即不限），超时报 `Io(TimedOut)`；帧边界上的
-/// EOF 为 `Ok(None)`，帧中途 EOF 报 `Io(UnexpectedEof)`。
+/// 读下一帧，不限时；帧边界上的 EOF 为 `Ok(None)`，帧中途 EOF 报 `Io(UnexpectedEof)`。
 pub(crate) async fn read_frame<R: AsyncRead + Unpin>(
     reader: &mut R,
     frames: &mut FrameReader,
-    idle: Duration,
 ) -> std::result::Result<Option<Bytes>, FrameError> {
     loop {
         if let Some(frame) = frames.next_frame()? {
             return Ok(Some(frame));
         }
-        let n = timeout(idle, reader.read_buf(frames.buffer()))
-            .await
-            .map_err(|_| io::Error::from(ErrorKind::TimedOut))??;
-        if n == 0 {
-            return if frames.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::Error::from(ErrorKind::UnexpectedEof).into())
-            };
+        if !fill(reader, frames).await? {
+            return Ok(None);
         }
+    }
+}
+
+/// 读一次并追加进 `frames`，在 [`FrameReader::next_frame`] 返回 `None` 之后调用。帧边界上的 EOF 为 `Ok(false)`，
+/// 帧中途 EOF 报 `UnexpectedEof`。本身不限时：文件传输连接在外面套自己的空闲超时，系统报出的 `TimedOut`
+/// （keepalive 探测失败）因此只表示连接断开，不与空闲超时混淆。
+pub(crate) async fn fill<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    frames: &mut FrameReader,
+) -> io::Result<bool> {
+    if reader.read_buf(frames.buffer()).await? > 0 {
+        Ok(true)
+    } else if frames.is_empty() {
+        Ok(false)
+    } else {
+        Err(ErrorKind::UnexpectedEof.into())
     }
 }
 

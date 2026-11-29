@@ -18,8 +18,8 @@ vendor libraries.
 
 - Rust 1.87 or newer; no C dependencies, and building does not require the GoPxL SDK.
 - The connection layer is built on tokio: all I/O is `async fn` and the caller provides the runtime (the examples use `#[tokio::main]`).
-- Target platforms: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`,
-  `armv7-unknown-linux-gnueabihf`; currently built and verified only on `x86_64-pc-windows-msvc`.
+- Target platforms: Windows, Linux and macOS. Tests run on `x86_64-pc-windows-msvc`; `x86_64-unknown-linux-gnu`,
+  `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-apple-darwin` are verified with `cargo check` only.
 
 ## Examples
 

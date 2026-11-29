@@ -17,8 +17,8 @@ LMI GoPxL（Gocator 3D 传感器平台）客户端 SDK 的 Rust 实现（非官�
 
 - Rust 1.87 或更新版本；不依赖 C 库，构建不需要安装 GoPxL SDK。
 - 连接层基于 tokio，I/O 都是 `async fn`，由调用方提供运行时（示例用 `#[tokio::main]`）。
-- 目标平台：`x86_64-pc-windows-msvc`、`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、
-  `armv7-unknown-linux-gnueabihf`；目前只在 `x86_64-pc-windows-msvc` 上构建验证。
+- 目标平台：Windows、Linux 与 macOS。测试在 `x86_64-pc-windows-msvc` 上运行；`x86_64-unknown-linux-gnu`、
+  `aarch64-unknown-linux-gnu`、`aarch64-apple-darwin`、`x86_64-apple-darwin` 只经 `cargo check` 验证。
 
 ## 示例
 

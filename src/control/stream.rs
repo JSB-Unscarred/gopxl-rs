@@ -119,7 +119,7 @@ async fn read_stream(
     // 接收端（句柄）已丢弃。
     let closed = |_| DisconnectReason::Closed;
     loop {
-        let frame = net::read_frame(&mut reader, &mut frames, Duration::MAX)
+        let frame = net::read_frame(&mut reader, &mut frames)
             .await?
             .ok_or(DisconnectReason::Eof)?;
         match Inbound::decode(frame)? {

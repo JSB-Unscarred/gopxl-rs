@@ -37,7 +37,7 @@ pub(crate) fn take(buf: &mut Bytes, n: usize) -> Result<Bytes, TryGetError> {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FrameError {
-    /// 读取失败、读取超时（`TimedOut`），或帧在中途遇到 EOF（`UnexpectedEof`）；由驱动在读取出错时构造。
+    /// 读取失败，或帧在中途遇到 EOF（`UnexpectedEof`）；由驱动在读取出错时构造。
     #[error(transparent)]
     Io(#[from] io::Error),
     /// 长度字段（携带其值）不在构造读取器时给出的 `[min, max]` 内。

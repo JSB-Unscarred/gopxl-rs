@@ -28,7 +28,7 @@ pub enum DisconnectReason {
     /// 读取失败、帧中途 EOF，或长度字段越界。
     #[error(transparent)]
     Read(#[from] FrameError),
-    /// 写出失败或超时（10 s）：可能只写出了半帧，字节流已不可信。
+    /// 写出失败、超时（10 s）或途中被取消（`Interrupted`）：可能只写出了半帧，字节流已不可信。
     #[error("write failed: {0}")]
     Write(io::Error),
     /// 坏帧：服务端从不产生，字节流已不可信。

@@ -4,7 +4,7 @@
 //!
 //! 一条连接一个读任务，请求在调用方的任务上写出：
 //! - 调用方持写锁，先在等待队列登记（[`Pending::register`]）再写出整帧，等待队列的顺序因此等于线上顺序；
-//!   写出失败或超时（10 s）时可能只写出了半帧，立即断开连接；
+//!   写出失败、超时（10 s）或途中被取消时可能只写出了半帧，立即断开连接；
 //! - 读任务无超时地读帧、解码，再取分派锁（保护等待队列与订阅表）：响应交给等待队列，通知放进订阅队列；
 //! - 两把锁的类型与顺序见 [`docs::architecture`](crate::docs::architecture)。读任务只取分派锁，所以服务端暂停
 //!   读取、调用方的写出被阻塞时，读任务仍在读；若读任务也等写锁，客户端与服务端会同时卡在写出上、谁都不读。
@@ -17,6 +17,8 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{Future, IntoFuture};
+use std::io;
+use std::mem;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -121,7 +123,7 @@ impl Shared {
     ) -> std::result::Result<Infallible, DisconnectReason> {
         let mut frames = FrameReader::new(HEADER_LEN, MAX_FRAME);
         loop {
-            let frame = net::read_frame(&mut reader, &mut frames, Duration::MAX)
+            let frame = net::read_frame(&mut reader, &mut frames)
                 .await?
                 .ok_or(DisconnectReason::Eof)?;
             let inbound = Inbound::decode(frame)?;
@@ -160,11 +162,25 @@ impl Shared {
             return Err(Error::Disconnected(Arc::clone(reason)));
         }
         let reply = lock(&self.dispatch).pending.register();
-        if let Err(error) = net::write_all(writer, &frame).await {
+        let unfinished = Unfinished(self);
+        let written = net::write_all(writer, &frame).await;
+        mem::forget(unfinished);
+        if let Err(error) = written {
             self.teardown(DisconnectReason::Write(error));
             return Err(Error::Disconnected(self.link.disconnected()));
         }
         Ok(reply)
+    }
+}
+
+/// 已登记、尚未写完的请求。调用方在写出途中丢弃 future（取消）时线上可能只有半帧，等待队列也多出一项，
+/// 所以 Drop 即断开连接；写完后 `mem::forget`。
+struct Unfinished<'a>(&'a Shared);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        let cancelled = io::Error::new(io::ErrorKind::Interrupted, "request cancelled mid-write");
+        self.0.teardown(DisconnectReason::Write(cancelled));
     }
 }
 

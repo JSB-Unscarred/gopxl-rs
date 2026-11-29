@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until};
 
 use super::classic::{self, Reply};
 use super::{Instance, PORT, encode_discover, parse_announce};
@@ -21,6 +21,9 @@ const RESEND_AT: [Duration; 3] = [
     Duration::from_millis(300),
     Duration::from_millis(1000),
 ];
+
+/// 接收出错后的停顿，见 [`recv`]。
+const RECV_ERROR_PAUSE: Duration = Duration::from_millis(10);
 
 /// 发现所有 GoPxL 实例，等满 `timeout` 才返回：回复的数量事先未知。
 ///
@@ -115,12 +118,16 @@ async fn sleep_until_some(at: Option<Instant>) {
 }
 
 /// 收一个数据报；`socket` 为 `None` 时永不就绪。接收错误（例如别的程序发来超过缓冲区的数据报、Windows 上的
-/// ICMP 重置）只丢掉这一条：返回空切片，解析随之失败。
+/// ICMP 重置）只丢掉这一条：返回空切片，解析随之失败。出错后先停 [`RECV_ERROR_PAUSE`]：socket 持续报错时
+/// `recv` 立即返回，不停顿的话发现会占满一个核直到截止时间。
 async fn recv<'a>(socket: Option<&UdpSocket>, buf: &'a mut [u8]) -> &'a [u8] {
     let Some(socket) = socket else {
         return pending().await;
     };
-    let n = socket.recv(buf).await.unwrap_or(0);
+    let Ok(n) = socket.recv(buf).await else {
+        sleep(RECV_ERROR_PAUSE).await;
+        return &[];
+    };
     buf.get(..n).unwrap_or_default()
 }
 

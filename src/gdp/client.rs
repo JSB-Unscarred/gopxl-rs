@@ -124,7 +124,7 @@ async fn read_messages(
 ) -> std::result::Result<Infallible, DisconnectReason> {
     let mut frames = FrameReader::new(HEADER_LEN, MAX_FRAME);
     loop {
-        let frame = net::read_frame(&mut stream, &mut frames, Duration::MAX)
+        let frame = net::read_frame(&mut stream, &mut frames)
             .await?
             .ok_or(DisconnectReason::Eof)?;
         if let Ok(message) = decode_message(frame) {

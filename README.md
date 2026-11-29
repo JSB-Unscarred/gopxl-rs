@@ -181,3 +181,5 @@ GOPXL_IP=192.168.1.10 cargo run --example receive_measurement
 ## 许可
 
 MIT。本项目参考了 LMI GoPxL SDK、kApi 与 nlohmann/json 的行为（均为 MIT），不含 GoApi 的代码。
+
+LMI、Gocator 与 GoPxL 是 LMI Technologies 的商标；本项目与 LMI Technologies 无关联，也未获其认可。

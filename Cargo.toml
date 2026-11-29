@@ -6,7 +6,11 @@ rust-version = "1.87"
 license = "MIT"
 description = "Unofficial Rust client for LMI GoPxL (Gocator) sensors, implementing the wire protocol directly."
 repository = "https://github.com/JSB-Unscarred/gopxl-rs"
-publish = false
+readme = "README.md"
+keywords = ["gocator", "gopxl", "lmi", "3d-sensor", "machine-vision"]
+categories = ["network-programming", "science::robotics"]
+# 只对本仓库的开发有用，下游用不到。
+exclude = ["AGENTS.md", "CLAUDE.md", ".gitattributes"]
 
 [dependencies]
 bytes = "1.11"

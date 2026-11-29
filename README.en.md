@@ -185,3 +185,6 @@ share a row. The notes column describes only this crate's behavior. Methods of t
 
 MIT. This project references the behavior of the LMI GoPxL SDK, kApi and nlohmann/json (all MIT) and contains no
 GoApi code.
+
+LMI, Gocator and GoPxL are trademarks of LMI Technologies; this project is not affiliated with or endorsed by LMI
+Technologies.

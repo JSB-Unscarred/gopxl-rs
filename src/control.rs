@@ -113,7 +113,7 @@ impl Method {
     }
 }
 
-/// 一个请求。线上不带请求 id，响应按发送顺序与请求配对。
+/// 一个请求。响应与请求的配对见 [`docs::architecture`](crate::docs::architecture)。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     /// 方法。

@@ -1,10 +1,10 @@
 //! 订阅表达式的匹配：按服务端的规则判断一条通知是否属于某个订阅。
 //!
 //! 服务端为每个表达式生成两个 ECMAScript 正则，对通知的路径做整串匹配：
-//! - R（`created`、`updated`、`deleted` 与未知事件）：转义 `. : + $`；`**` → `*` → `.*`，所以 `*` 跨越 `/`；
+//! - 路径正则（`created`、`updated`、`deleted` 与未知事件）：转义 `. : + $`；`**` → `*` → `.*`，所以 `*` 跨越 `/`；
 //!   `?` → `.`；结尾的 `/.*` 换成 `(/.*)?`，所以 `/tools/*` 也匹配 `/tools`；
-//! - E（`embeddedUpdated`）：以 `/` 开头时每个 `/` 换成 `(/` 并在末尾补 n−1 个 `)?` 和一个 `)`，于是匹配表达式
-//!   路径的每一级祖先（根除外）；转义与通配同 R，但 `?` 不转换，是正则量词。另外，`/` 上的 `embeddedUpdated`
+//! - 祖先正则（`embeddedUpdated`）：以 `/` 开头时每个 `/` 换成 `(/` 并在末尾补 n−1 个 `)?` 和一个 `)`，于是匹配表达式
+//!   路径的每一级祖先（根除外）；转义与通配同路径正则，但 `?` 不转换，是正则量词。另外，`/` 上的 `embeddedUpdated`
 //!   投给每个订阅。
 //!
 //! 本地按同样的步骤生成正则源串，再用 regex-lite 编译，订阅收到的通知因此与服务端投递的一致。
@@ -66,7 +66,7 @@ impl SubscriptionExpr {
     }
 }
 
-/// 服务端按字节匹配：R 的 `.` 只吃一个字节，E 的 `?` 只作用于前一个字节。
+/// 服务端按字节匹配：路径正则的 `.` 只匹配一个字节，祖先正则的 `?` 只作用于前一个字节。
 /// 把每个字节映射为 U+0000..=U+00FF（regex-lite 不把其中的非 ASCII 字符当作元字符），这里的匹配就同样按字节；
 /// 纯 ASCII 时直接借用，不分配。
 fn bytes(text: &str) -> Cow<'_, str> {
@@ -77,7 +77,7 @@ fn bytes(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// R 的正则源串。各步替换都从替换文本之后继续查找，即 `str::replace`。
+/// 路径正则的源串。各步替换都从替换文本之后继续查找，即 `str::replace`。
 fn match_source(text: &str) -> String {
     let source = wildcards(&escape(text)).replace('?', ".");
     match source.strip_suffix("/.*") {
@@ -86,7 +86,7 @@ fn match_source(text: &str) -> String {
     }
 }
 
-/// E 的正则源串：不以 `/` 开头的表达式不加分组。
+/// 祖先正则的源串：不以 `/` 开头的表达式不加分组。
 fn embedded_source(text: &str) -> String {
     let nested = if text.starts_with('/') {
         let levels = text.matches('/').count();
@@ -115,8 +115,8 @@ mod tests {
     use super::SubscriptionExpr;
     use crate::control::EventType;
 
-    // 算法约定（模块文档的 R 与 E）：`*` 跨越 `/`，结尾的 `/*` 也匹配路径本身；R 的 `?` 是一个字节，E 的 `?` 是
-    // 量词；`. : + $` 按字面匹配；E 匹配表达式路径的每一级祖先，`/` 上的 embeddedUpdated 投给每个订阅；匹配按
+    // 算法约定（模块文档的两个正则）：`*` 跨越 `/`，结尾的 `/*` 也匹配路径本身；路径正则的 `?` 是一个字节，
+    // 祖先正则的 `?` 是量词；`. : + $` 按字面匹配；祖先正则匹配表达式路径的每一级祖先，`/` 上的 embeddedUpdated 投给每个订阅；匹配按
     // 字节；正则元字符、NUL 与无法编译的表达式被拒绝。规则错了订阅会静默漏收或多收通知。
     #[test]
     fn delivery_follows_the_two_regexes() {

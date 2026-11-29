@@ -1,6 +1,6 @@
 //! 主控制连接：[`Connection`] 拥有连接，[`Client`] 发请求，[`Transaction`] 等应答。
 //!
-//! 线上的请求不带 id，响应按发送顺序配对：[`Pending`] 维护挂起请求的等待队列，每个响应交给队首。
+//! 响应与请求按发送顺序配对，规则与理由见 [`Pending`]。
 //!
 //! 一条连接一个读任务，请求在调用方的任务上写出：
 //! - 调用方持写锁，先在等待队列登记（[`Pending::register`]）再写出整帧，等待队列的顺序因此等于线上顺序；
@@ -73,7 +73,7 @@ impl Connection {
         })
     }
 
-    /// 发请求、订阅、开流的句柄；clone 可以移到别的任务或存进别的对象，但不让连接存活。
+    /// 发请求、订阅、开流的句柄，见 [`Client`]。
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -225,7 +225,7 @@ impl Client {
         }
     }
 
-    /// `read`。
+    /// `read`：读取资源 `path`。
     pub fn read(&self, path: &str) -> Transaction {
         self.send(Request::new(Method::Read, path))
     }
@@ -240,7 +240,7 @@ impl Client {
         self.send(Request::with_payload(Method::Create, path, payload))
     }
 
-    /// `delete`。
+    /// `delete`：删除资源 `path`。
     pub fn delete(&self, path: &str) -> Transaction {
         self.send(Request::new(Method::Delete, path))
     }

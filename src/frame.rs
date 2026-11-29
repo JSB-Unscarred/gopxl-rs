@@ -1,10 +1,10 @@
 //! 长度前缀帧的切分：控制通道的 carrier 帧与 GDP 消息都以“包含自身 4 字节的小端 `u32` 长度”开头。
 //!
-//! [`FrameReader`] 不做 I/O：驱动把收到的字节追加进 [`buffer`](FrameReader::buffer)，再用
-//! [`next_frame`](FrameReader::next_frame) 切帧，任何读取方式都能驱动它（连接层是 tokio 的 `read_buf`，测试直接
-//! 追加切片）。输入来自网络，以下约定防止坏帧拖垮进程：
+//! [`FrameReader`] 不做 I/O：调用方把收到的字节追加进 [`buffer`](FrameReader::buffer)，再用
+//! [`next_frame`](FrameReader::next_frame) 切帧，任何读取方式都适用（连接层是 tokio 的 `read_buf`，测试直接
+//! 追加切片）。输入来自网络，以下约定防止坏帧耗尽内存：
 //! - 长度先校验在 `[min, max]` 内再预留空间，声明 4 GiB 的坏帧不会触发巨量分配；
-//! - 大于一块读取的帧按长度精确预留，到齐时整块内存就是这一帧，不复制也不与别的帧共享；小帧从读缓冲复制出来，
+//! - 超过 8 KiB 的帧按长度精确预留，到齐时整块内存就是这一帧，不复制也不与别的帧共享；小帧从读缓冲复制出来，
 //!   读缓冲循环使用。返回的 `Bytes` 都独占自己的内存，解码得到的切片（`Value::Bin`、GDP 数据）只会让自己所在的
 //!   帧存活。
 
@@ -33,11 +33,11 @@ pub(crate) fn take(buf: &mut Bytes, n: usize) -> Result<Bytes, TryGetError> {
     }
 }
 
-/// [`FrameReader::next_frame`] 与驱动的错误。出错后字节流已经错位，连接只能关闭。
+/// [`FrameReader::next_frame`] 与调用方读取时的错误。出错后字节流已经错位，连接只能关闭。
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum FrameError {
-    /// 读取失败，或帧在中途遇到 EOF（`UnexpectedEof`）；由驱动在读取出错时构造。
+    /// 读取失败，或帧在中途遇到 EOF（`UnexpectedEof`）；由调用方在读取出错时构造。
     #[error(transparent)]
     Io(#[from] io::Error),
     /// 长度字段（携带其值）不在构造读取器时给出的 `[min, max]` 内。
@@ -80,9 +80,8 @@ impl FrameReader {
         })
     }
 
-    /// 供驱动追加字节的缓冲区，在 [`next_frame`](Self::next_frame) 返回 `None` 之后调用。已切出的帧在这里丢弃，
-    /// 剩下的字节不足一帧，每次读取之前最多把它们搬到缓冲开头一次；长度已知且超过一块读取时按长度精确预留，否则
-    /// 预留一块。
+    /// 供调用方追加字节的缓冲区，在 [`next_frame`](Self::next_frame) 返回 `None` 之后调用。丢弃已切出的帧，
+    /// 把剩下的半帧搬到缓冲开头（每次读取至多一次）；长度已知且超过 8 KiB 时按长度精确预留，否则预留 8 KiB。
     pub fn buffer(&mut self) -> &mut Vec<u8> {
         self.buf.drain(..self.start);
         self.start = 0;
@@ -171,7 +170,6 @@ mod tests {
     }
 
     // 内存安全约定：声明 4 GiB 的长度在预留空间之前报错，buffer() 也不按它预留。
-    // lint 只禁止 panic，拦不住按网络输入分配巨量内存。
     #[test]
     fn huge_length_is_rejected_before_allocation() {
         let mut reader = FrameReader::new(14, 1024);

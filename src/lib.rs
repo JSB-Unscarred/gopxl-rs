@@ -1,7 +1,7 @@
 //! LMI GoPxL（Gocator 3D 传感器平台）客户端 SDK 的 Rust 实现（非官方）。
 //!
-//! 目标服务端是 GoPxL 1.6，协议为 REST API 9.0.0。本 crate 替代官方 SDK，直接实现线上协议（TCP 控制通道、
-//! GDP 数据通道、UDP 发现），纯 Rust 实现。
+//! 目标服务端是 GoPxL 1.6，协议为 REST API 9.0.0。本 crate 用纯 Rust 直接实现线上协议（TCP 控制通道、
+//! GDP 数据通道、UDP 发现），可替代官方 SDK。
 //!
 //! 入口：[`System`]（一台设备，拥有控制连接；[`System::client`] 发请求，[`System::gdp`] 连接数据通道）、
 //! [`gdp::Client`]（测量数据）、[`discovery::discover`]（发现）。

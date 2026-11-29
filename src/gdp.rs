@@ -486,7 +486,7 @@ mod tests {
     }
 
     // 内存安全约定：所有 GDP 数组共用的 `read_vec` 先确认字节够再分配，声明巨大计数（包括乘法溢出）的坏消息
-    // 只得到 Truncated，输入原样留下。lint 只禁止 panic，拦不住按网络输入分配巨量内存。
+    // 只得到 Truncated，输入原样留下。
     #[test]
     fn huge_count_is_truncated_before_allocation() {
         let mut buf = Bytes::from_static(&[0; 8]);

@@ -310,7 +310,6 @@ mod tests {
     }
 
     // 内存安全约定：深度上限内的嵌套可以解码，超过一层即报错；声明巨大长度的短输入报 Truncated，不预分配。
-    // lint 只禁止 panic，拦不住递归栈溢出与按网络输入分配巨量内存。
     #[test]
     fn decode_rejects_depth_and_length_bombs() {
         let nested = |levels: usize| {

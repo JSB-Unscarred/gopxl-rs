@@ -45,11 +45,9 @@ macro_rules! scanner_path {
     };
 }
 
-/// 引擎 ID。
+/// 上面三个宏的值。
 pub const ENGINE_ID: &str = engine_id!();
-/// 扫描器 ID。
 pub const SCANNER_ID: &str = scanner_id!();
-/// 传感器 ID。
 pub const SENSOR_ID: &str = sensor_id!();
 
 /// 引擎的资源路径。

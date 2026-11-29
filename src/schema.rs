@@ -2,7 +2,7 @@
 //!
 //! GoPxL 的 schema 是基于 JSON Schema Draft 2019-09 的自定义方言：不支持 `$ref` 与组合关键字，另有 `binary`
 //! 类型和 `unit`、`visibility`、`extendedType` 等注解。本模块只实现导航与单节点校验，注解经 [`Value`] 直接读取。
-//! 校验只是建议性的，服务端才是裁判。
+//! 校验只供参考，以服务端的结果为准。
 
 #![deny(
     clippy::indexing_slicing,

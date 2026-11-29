@@ -17,7 +17,7 @@ use crate::value::{Map, Value};
 /// [`System`] 各便捷操作的请求超时。
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-/// 一台 GoPxL 设备。构造即连接；连接断开后 `System` 仍在，`client().is_connected()` 为假，
+/// 一台 GoPxL 设备。构造即连接；连接断开后 `System` 仍可调用，`client().is_connected()` 为假，
 /// 之后的请求以 `Disconnected` 失败。
 ///
 /// 唯一拥有主连接，Drop 即断开。地址、连接状态与原始动词经 [`client`](Self::client) 访问。

@@ -12,7 +12,7 @@ vendor libraries.
 | --- | --- | --- |
 | Target server | GoPxL 1.6 | Sensor firmware or the GoPxL PC application |
 | Protocol | REST API 9.0.0 | Protocol version of the control channel |
-| Reference official SDK | 8.6.38.2 | Version number of the GoPxL SDK shipped with GoPxL 1.6 |
+| Reference SDK | 8.6.38.2 | Version number of the GoPxL SDK shipped with GoPxL 1.6 |
 
 ## Requirements
 

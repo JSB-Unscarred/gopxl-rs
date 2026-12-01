@@ -9,12 +9,6 @@
 //! - **C1** 服务端读取一帧时不会停顿 10 s 以上。依赖它的是写超时：每 64 KiB 块 10 s 内写不出即断开连接。推翻时
 //!   去掉写超时，死连接交给 keepalive 与 TCP 重传。手动：上传期间让服务端暂停 15 s，客户端报 `Write(TimedOut)`。
 //!
-//! 订阅：
-//!
-//! - **S2** 服务端按 [`SubscriptionExpr`](crate::control::SubscriptionExpr) 文档中的祖先正则投递 `embeddedUpdated`。
-//!   依赖它的是 `SubscriptionExpr::delivers`。推翻时按观察到的规则修改 `delivers`。手动：用另一条连接订阅 `*` 作为
-//!   基准，触发 `embeddedUpdated` 后比较各表达式实际收到的通知与 `delivers` 的结果。
-//!
 //! 文件传输：
 //!
 //! - **T2** 发出请求的连接关闭后，服务端仍把已开始的命令执行完。依赖它的是文件传输读到应答或超时即关闭临时连接，

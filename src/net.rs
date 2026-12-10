@@ -16,7 +16,7 @@ use tokio::time::timeout;
 use crate::error::{DisconnectReason, Error, Result};
 use crate::frame::{FrameError, FrameReader};
 
-/// 写超时，与服务端的 10 s 写超时对称（见[协议假设 C1](crate::docs::assumptions)）。每块 [`WRITE_CHUNK`] 单独
+/// 写超时，与服务端的 10 s 写超时对称。每块 [`WRITE_CHUNK`] 单独
 /// 计时，大文件上传只要求每块在 10 s 内写出。超时或只写出半帧后连接已不可用，由调用方断开。
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -28,7 +28,7 @@ const KEEPALIVE: TcpKeepalive = TcpKeepalive::new()
     .with_time(Duration::from_secs(30))
     .with_interval(Duration::from_secs(10));
 
-/// 一帧的长度上限：64 位 1 GiB、32 位 256 MiB（GDP 消息不超过它是[协议假设 G1](crate::docs::assumptions)）。
+/// 一帧的长度上限：64 位 1 GiB、32 位 256 MiB。
 /// 长度字段在分配之前与它比较，坏帧不会让进程分配巨量内存。
 pub(crate) const MAX_FRAME: u32 = if usize::BITS >= 64 {
     1 << 30

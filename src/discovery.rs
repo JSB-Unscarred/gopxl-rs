@@ -87,8 +87,7 @@ pub struct Instance {
     pub is_remote: bool,
     /// 地址冲突（设备的地址是 link-local）。
     pub address_conflict: bool,
-    /// HMI 状态：0 RUNNING、1 STOPPED、2 STARTING、3 STOPPING、4 `FAILED_TO_START`、5 `FAILED_TO_STOP`
-    /// （取值表未经手册确认）。
+    /// HMI 状态：0 RUNNING、1 STOPPED、2 STARTING、3 STOPPING、4 `FAILED_TO_START`、5 `FAILED_TO_STOP`。
     pub hmi_status: Option<i32>,
     /// Announce 的状态 ≠ 1（−992）：服务端按字节截断了某个超长字段。
     pub truncated: bool,

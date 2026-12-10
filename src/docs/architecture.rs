@@ -77,5 +77,3 @@
 //! - 控制通道上的 `FrameError` 与 `control::DecodeError` 意味着字节流不可信，连接随之断开；同一条连接上所有挂起的
 //!   请求得到同一个 `Arc<DisconnectReason>`。GDP 连接上解码失败的消息只丢弃这一条，发现的坏数据报同样只丢弃。
 //! - `Error::Timeout` 不断开连接：迟到的应答被丢弃，后面的请求照常配对。
-//!
-//! 未经真机验证的协议假设见 [`assumptions`](crate::docs::assumptions)。
